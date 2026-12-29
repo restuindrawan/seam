@@ -12,7 +12,7 @@ all: mac windows
 mac:
 	mkdir -p build $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -buildmode=c-archive -o build/libseam.a ./cmd/seam-mac
-	swiftc -O -swift-version 6 -default-isolation MainActor -warnings-as-errors \
+	swiftc -O -parse-as-library -swift-version 6 -default-isolation MainActor -warnings-as-errors \
 		-target arm64-apple-macos$(MACOS) -import-objc-header app/Bridge.h -I build -I cmd/seam-mac \
 		-file-prefix-map $(CURDIR)=. app/*.swift build/libseam.a \
 		-framework Cocoa -framework Carbon -framework IOKit -framework SystemConfiguration \

@@ -134,8 +134,10 @@ func describeMouse(path, product string) engine.Device {
 		vendor := m[1][len(m[1])-4:] // Bluetooth puts the kind of number in front
 		d.ID = strings.ToLower(fmt.Sprintf("%s:%s:", vendor, m[2])) + d.Name
 	} else {
-		model, _, _ := strings.Cut(strings.TrimPrefix(path, `\\?\`), "#{")
-		d.ID = model
+		d.ID = strings.TrimPrefix(path, `\\?\`)
+		if i := strings.LastIndex(d.ID, "#{"); i > 0 { // the kind of device, the same for all mice
+			d.ID = d.ID[:i]
+		}
 	}
 	return d
 }

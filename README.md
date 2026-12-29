@@ -1,48 +1,64 @@
 # Seam
 
-Share the Mac's keyboard and mouse with a Windows PC over the local network.
-Made for one ultrawide in split-screen (PBP) mode: Mac on the left, PC on the
-right. Push the pointer past the middle of the monitor and it carries on into
-Windows at the same height; push back left and you are on the Mac again.
+One keyboard and mouse for a Mac and a Windows PC, over the local network. Made
+for one ultrawide in split-screen (PBP) mode: Mac on the left, PC on the right.
+Push the pointer past the middle of the monitor and it carries on into the other
+computer at the same height. Copy and paste work across too.
 
-The keyboard and mouse stay connected to the Mac.
+Nothing has to be plugged in anywhere else. Use the Mac's keyboard and mouse, or
+the PC's.
 
 ## Set up
 
-**Mac**
+Both computers have to be on the same network and run the same version of Seam.
 
-1. `make`, then move `dist/Seam.app` to Applications and open it.
-2. Allow it under System Settings → Privacy & Security → Accessibility.
-   Also allow local network access if asked; that is how the PC finds the Mac.
-3. Click Seam in the menu bar and note the pairing code.
+**Mac** (macOS 14 or later, Apple silicon)
 
-**PC** (same network)
+1. Put `Seam.app` in Applications and open it.
+2. Allow it under System Settings → Privacy & Security → Accessibility. Also
+   allow local network access if asked; that is how the PC finds the Mac.
 
-1. Copy `dist/seam.exe` over. One way: run `python3 -m http.server -d dist 8000`
-   on the Mac, then in a terminal on the PC:
-   `curl.exe -O http://MAC-IP:8000/seam.exe`. Stop the server afterwards.
-2. Run `seam.exe` and type the pairing code. It is remembered.
+**PC** (Windows 10 or later)
 
-If the PC does not find the Mac, give it the address: `seam.exe -mac MAC-IP`.
-This is also remembered.
+1. Put `seam.exe` in a folder of its own, for example `C:\Users\you\Seam`, and
+   open it. Windows may warn about an unknown publisher: choose **More info**,
+   then **Run anyway**.
+2. Seam appears next to the clock. Windows hides new icons behind the **^**; drag
+   it out to keep it in view.
 
-**Start automatically**
+The PC finds the Mac by itself and both show the same six digits. If they match,
+click **Allow** on the Mac and **Connect** on the PC. They remember each other.
 
-- Mac: System Settings → General → Login Items → add Seam.
-- PC: Win+R, `shell:startup`, and put a shortcut to `seam.exe` in that folder.
+If the PC does not find the Mac, quit Seam on the PC and give it the address:
+`seam.exe -mac MAC-IP`. This is remembered; `seam.exe -mac auto` undoes it.
 
 ## Using it
 
-| On the Mac keyboard | In Windows |
+Click Seam in the Mac's menu bar or next to the clock on the PC to:
+
+- **choose whose keyboard and mouse to use**, the Mac's or the PC's
+- **keep a device to its own computer.** On the Mac you can do this for each
+  keyboard and mouse. On the PC you can do it for each mouse; Windows does not
+  say which keyboard a key was pressed on, so keyboards follow the pointer.
+- turn shared copy and paste on or off
+- start Seam when you log in
+- pair with another computer
+
+The Mac also has the pointer and scroll speeds, and what ⌘, ⌥ and ⌃ do in Windows.
+
+| On a Mac keyboard | In Windows |
 | --- | --- |
 | ⌘ | Ctrl (so ⌘C, ⌘V, ⌘Z work as usual) |
 | ⌥ | Alt (⌥Tab switches windows) |
 | ⌃ | Windows key |
 | F13 | Print Screen |
 
-⌃⌥⌘→ and ⌃⌥⌘← switch without the mouse. ⌃⌥⌘← also gets you back if anything
-seems stuck. If the connection drops, the Mac takes the pointer back within
-about four seconds. The pointer does not cross while a button is held down.
+A PC keyboard works the other way round on the Mac: Ctrl is ⌘, and so on.
+
+⌃⌥⌘→ and ⌃⌥⌘← (Ctrl+Alt+Win and an arrow on a PC keyboard) switch without the
+mouse. They also bring the pointer back if anything seems stuck. If the
+connection drops, it comes back by itself within about four seconds. The pointer
+does not cross while a button is held down.
 
 ## Copy and paste
 
@@ -50,7 +66,7 @@ Text and images copied on one computer can be pasted on the other straight away,
 in both directions. Formatting is not kept, and the limit is 32 MB.
 
 macOS may ask whether Seam can read the clipboard the first time you copy
-something. If the Seam menu then shows **Allow Copying to the PC…**, click it and
+something. If Seam then says that copies cannot reach the PC, click **Allow…** and
 set Seam to allow; until you do, only copies from the PC to the Mac come through.
 
 These are never shared:
@@ -63,47 +79,54 @@ These are never shared:
 Everything else you copy is sent as soon as you copy it, not when you paste.
 Windows keeps it in its clipboard history if you have that switched on.
 
-## Settings
-
-Mac settings are in `~/Library/Application Support/Seam/config.json`; restart
-Seam after editing.
-
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `pointer_speed` | 1 | Pointer speed on the PC |
-| `scroll_speed` | 1 | Scroll speed on the PC; negative reverses it |
-| `command_key`, `option_key`, `control_key` | `ctrl`, `alt`, `win` | What each key becomes in Windows |
-| `share_clipboard` | `true` | Shared copy and paste. `false` on either computer turns it off for both |
-| `port` | 47800 | TCP and UDP port; must match on the PC |
-
-PC settings are in `%AppData%\Seam\config.json`.
-
 ## Limits
 
-- Windows blocks other programs from controlling windows that run as
-  administrator. Run `seam.exe` as administrator if you need that. The lock
-  screen and permission prompts stay out of reach either way, so keep some way
-  of signing in to the PC.
+- Windows keeps programs that run as administrator out of reach of other
+  programs. Run `seam.exe` as administrator if you need that. The lock screen and
+  permission prompts stay out of reach either way, so keep some way of signing in
+  to the PC.
 - While a password field is active on the Mac, macOS keeps the keyboard there.
   The menu bar icon turns into a warning; click somewhere else on the Mac.
-- Volume, brightness and other media keys always act on the Mac.
+- Volume, brightness and other media keys on a Mac keyboard always act on the Mac.
 - Files cannot be copied across.
-- Rebuilding the app makes macOS forget its permissions. Remove Seam from the
-  Accessibility list and add it again.
-- Both computers need the same version of Seam. If they differ, the
-  `seam.exe` window says so.
+- Seam is not signed with an Apple developer certificate, so macOS forgets its
+  permission after every update. Remove Seam from the Accessibility list and add
+  it again.
 
 ## Security
 
-Everything sent is encrypted (X25519 key exchange, AES-256-GCM) and a PC needs
-the pairing code to connect. To replace the code, delete `code` from the Mac's
-settings and restart Seam. Treat it like a password: anyone who has it and is on
-your network can see what you type while the pointer is on the PC, and what you
-copy.
+Everything sent is encrypted (X25519 key exchange, AES-256-GCM). Pairing gives
+the two computers a shared key, and only paired computers can connect. The six
+digits are there so that nobody on the network can sit in between: compare them.
+A Mac that has a PC only accepts another one for five minutes after you choose
+**Connect a PC**.
+
+While the two are connected, whatever you type for the other computer and
+whatever you copy goes to it. The settings files contain the keys, so do not
+share them:
+
+- Mac: `~/Library/Application Support/Seam/config.json`
+- PC: `%AppData%\Seam\config.json`
+
+Logs are in `~/Library/Logs/Seam.log` and `%AppData%\Seam\seam.log`. They never
+contain what you type or copy.
 
 ## Development
 
-- `make test` runs the tests.
-- `go run ./cmd/seam-dry -code CODE` pretends to be the PC and prints the input.
-- `internal/core` holds the switching rules and key map, `internal/link` the
-  encrypted connection, `internal/clip` clipboard syncing and conversion, `cmd/seam-mac` and `cmd/seam-win` the system-specific parts.
+- `make` builds both apps on a Mac with Xcode 26 or later and Go 1.27 or later.
+- `make test` runs the tests. The ones that need Windows run on GitHub.
+- `go run ./cmd/seam-sim -as pc -dir /tmp/sim -yes` plays the other computer and
+  prints the input it gets. Quit the real one first.
+
+| Folder | What is in it |
+| --- | --- |
+| `internal/core` | when the pointer crosses, and the key map |
+| `internal/link` | finding, pairing and the encrypted connection |
+| `internal/clip` | clipboard syncing and conversion |
+| `internal/engine` | what both apps share: the above, connected, and settings |
+| `cmd/seam-mac`, `app` | the Mac app: input in Go and Objective-C, interface in Swift |
+| `cmd/seam-win` | the Windows app |
+
+## License
+
+[MIT](LICENSE)

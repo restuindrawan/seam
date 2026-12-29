@@ -1,6 +1,5 @@
-import AppKit
-import Observation
 import ServiceManagement
+import SwiftUI
 
 /// What the Go side reports. Field names match its JSON.
 nonisolated struct SeamState: Decodable, Equatable {
@@ -56,28 +55,55 @@ nonisolated struct SeamState: Decodable, Equatable {
     var clipBlocked = false
 
     var needsSetup: Bool { !permission || peers.isEmpty }
+    var pcName: String { peer.isEmpty ? "PC" : peer }
+
+    var summary: String {
+        if connected {
+            "Connected to \(peer)"
+        } else if peers.isEmpty {
+            "No PC connected"
+        } else {
+            "Looking for \(peer)…"
+        }
+    }
+
+    /// Something that keeps Seam from working fully.
+    var warning: String? {
+        if !permission {
+            "Seam does not have Accessibility access."
+        } else if secureInput {
+            "A password field on this Mac is keeping the keyboard. Click somewhere else on the Mac."
+        } else if problem == "version" {
+            "The PC has a different version of Seam. Install the same one on both."
+        } else if clipBlocked && clipboard {
+            "Seam is not allowed to paste, so copies cannot reach the PC. You can change this in Settings."
+        } else {
+            nil
+        }
+    }
 }
 
 @Observable
 final class Seam {
     static let shared = Seam()
 
+    static let downloads = URL(string: "https://github.com/restuindrawan/seam/releases")
+
     private(set) var state = SeamState()
-    /// Set if Seam could not start at all.
-    private(set) var failure: String?
     var onChange: () -> Void = {}
 
-    func start() {
+    /// Returns what went wrong, if anything.
+    func start() -> String? {
         // Called from Go on any thread.
         let changed: @convention(c) () -> Void = {
             Task { @MainActor in Seam.shared.refresh() }
         }
         if let message = SeamStart(changed) {
-            failure = String(cString: message)
-            free(message)
-        } else {
-            refresh()
+            defer { free(message) }
+            return String(cString: message)
         }
+        refresh()
+        return nil
     }
 
     private func refresh() {
@@ -99,6 +125,15 @@ final class Seam {
 
     func set(_ key: String, _ value: Bool) { set(key, value ? "true" : "false") }
     func set(_ key: String, _ value: Double) { set(key, String(value)) }
+
+    func binding(_ value: KeyPath<SeamState, Bool>, _ key: String) -> Binding<Bool> {
+        Binding(get: { self.state[keyPath: value] }, set: { self.set(key, $0) })
+    }
+
+    /// Whether a device may control both computers.
+    func sharing(_ device: SeamState.Device) -> Binding<Bool> {
+        Binding(get: { device.shared }, set: { self.set($0 ? "shareDevice" : "keepDevice", device.id) })
+    }
 
     func setModifiers(command: String? = nil, option: String? = nil, control: String? = nil) {
         set("modifiers", [command ?? state.command, option ?? state.option, control ?? state.control].joined(separator: ","))

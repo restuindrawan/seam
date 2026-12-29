@@ -52,6 +52,7 @@ func TestDescribeMouse(t *testing.T) {
 		`\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02046d_PID&b023_REV&0014_d1#9&2a&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}`: {ID: "046d:b023:X", Name: "X", Kind: "mouse"},
 		`\\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002046d_PID&b00d#9&2a&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}`:               {ID: "046d:b00d:X", Name: "X", Kind: "mouse"},
 		`\\?\ACPI#PNP0F13#4&2f&0#{378de44c-56ef-11d1-bc8c-00a0c91405dd}`:                                                                        {ID: `ACPI#PNP0F13#4&2f&0`, Name: "X", Kind: "mouse"},
+		`\\?\HID#{da0a7802-e377-4aac-8e77-0558eb1073f8}#1&2d&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}`:                                     {ID: `HID#{da0a7802-e377-4aac-8e77-0558eb1073f8}#1&2d&0&0000`, Name: "X", Kind: "mouse"},
 		`\\?\ROOT#RDP_MOU#0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}`:                                                                          {},
 	} {
 		if got := describeMouse(path, "X"); got != want {
@@ -369,6 +370,18 @@ $b.Save('`+filepath.Join(shots, name)+`')`).CombinedOutput(); err != nil {
 	shot("3-connected.png")
 
 	tray := find(trayClass, "")
+	place := struct {
+		size uint32
+		hwnd uintptr
+		id   uint32
+		guid [16]byte
+	}{hwnd: tray, id: 1}
+	place.size = uint32(unsafe.Sizeof(place))
+	var at rect
+	if r, _, _ := shell32.NewProc("Shell_NotifyIconGetRect").Call(uintptr(unsafe.Pointer(&place)), uintptr(unsafe.Pointer(&at))); r != 0 {
+		t.Errorf("the icon is not next to the clock: %#x", r)
+	}
+	t.Logf("icon at %v", at)
 	const contextMenu, cancelMode, closeWindow = 0x7B, 0x1F, 0x10
 	post(tray, msgTray, 500|400<<16, contextMenu)
 	shot("4-menu.png")

@@ -28,6 +28,8 @@ jobs:
         env:
           SEAM_TEST_DESKTOP: 1
         run: |
+          # Dark, to see whether the menu follows.
+          reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' //v AppsUseLightTheme //t REG_DWORD //d 0 //f
           export SEAM_EXE="$(cygpath -w "$PWD/dist/seam.exe")" SEAM_SIM="$(cygpath -w "$PWD/dist/seam-sim.exe")" SEAM_SHOTS="$(cygpath -w "$PWD/shots")"
           go test -v -count=1 -timeout 3m ./cmd/seam-win
       - uses: actions/upload-artifact@v4
