@@ -34,17 +34,17 @@ If the PC does not find the Mac, quit Seam on the PC and give it the address:
 
 ## Using it
 
-Click Seam in the Mac's menu bar or next to the clock on the PC to:
+Click Seam in the Mac's menu bar, or next to the clock on the PC, to:
 
 - **choose whose keyboard and mouse to use**, the Mac's or the PC's
-- **keep a device to its own computer.** On the Mac you can do this for each
-  keyboard and mouse. On the PC you can do it for each mouse; Windows does not
-  say which keyboard a key was pressed on, so keyboards follow the pointer.
-- turn shared copy and paste on or off
-- start Seam when you log in
-- pair with another computer
+- **keep a device to its own computer.** On the Mac you can turn off sharing for
+  each keyboard and mouse. On the PC you can do it for each mouse; Windows does
+  not say which keyboard a key was pressed on, so keyboards follow the pointer.
+- turn the shared clipboard on or off
 
-The Mac also has the pointer and scroll speeds, and what ⌘, ⌥ and ⌃ do in Windows.
+Seam Settings on the Mac also has opening at login, the pointer and scrolling
+speeds, what ⌘, ⌥ and ⌃ do in Windows, and the paired computers. To pair another
+PC, choose **Connect a PC…** under Computers.
 
 | On a Mac keyboard | In Windows |
 | --- | --- |
@@ -66,8 +66,8 @@ Text and images copied on one computer can be pasted on the other straight away,
 in both directions. Formatting is not kept, and the limit is 32 MB.
 
 macOS may ask whether Seam can read the clipboard the first time you copy
-something. If Seam then says that copies cannot reach the PC, click **Allow…** and
-set Seam to allow; until you do, only copies from the PC to the Mac come through.
+something. If Seam then says that it is not allowed to paste, open Seam Settings
+and follow the button there; until you do, only copies from the PC to the Mac come through.
 
 These are never shared:
 
@@ -99,7 +99,7 @@ Everything sent is encrypted (X25519 key exchange, AES-256-GCM). Pairing gives
 the two computers a shared key, and only paired computers can connect. The six
 digits are there so that nobody on the network can sit in between: compare them.
 A Mac that has a PC only accepts another one for five minutes after you choose
-**Connect a PC**.
+**Connect a PC…**.
 
 While the two are connected, whatever you type for the other computer and
 whatever you copy goes to it. The settings files contain the keys, so do not

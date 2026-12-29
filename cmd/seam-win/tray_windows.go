@@ -194,7 +194,7 @@ func status(s engine.State) string {
 	case s.Problem == engine.ProblemVersion:
 		return "the Mac has a different version of Seam"
 	case s.Problem == engine.ProblemClosed:
-		return "on the Mac, choose Connect a PC"
+		return "choose Connect a PC in Seam Settings on the Mac"
 	case s.Problem == engine.ProblemNo:
 		return "not connected"
 	case s.Peer != "":
@@ -231,7 +231,7 @@ func (t *tray) refresh() {
 		case engine.ProblemVersion:
 			t.notify("Seam needs an update", "The Mac has a different version. Install the same one on both computers.")
 		case engine.ProblemClosed:
-			t.notify("The Mac is not looking for a PC", "On the Mac, click Seam in the menu bar and choose Connect a PC.")
+			t.notify("The Mac is not looking for a PC", "On the Mac, open Seam Settings, then Computers, and choose Connect a PC.")
 		}
 	}
 }
