@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
+	"github.com/wailsapp/go-webview2/webviewloader"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -25,7 +26,6 @@ var (
 	procSetAttribute   = dwmapi.NewProc("DwmSetWindowAttribute")
 	procExtendFrame    = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
 	procDPIOfMonitor   = shcore.NewProc("GetDpiForMonitor")
-	procStockObject    = gdi32.NewProc("GetStockObject")
 	procMonitorAt      = user32.NewProc("MonitorFromPoint")
 	procMonitorInfo    = user32.NewProc("GetMonitorInfoW")
 	procDPIOfWindow    = user32.NewProc("GetDpiForWindow")
@@ -53,8 +53,9 @@ type view struct {
 	mu     sync.Mutex
 	latest []byte
 	ready  atomic.Bool
-	shown  bool
-	front  int // the last request to come to the front that was followed
+	loaded func()
+	hidden bool // while minimized
+	front  int  // the last request to come to the front that was followed
 }
 
 var theView view
@@ -62,14 +63,28 @@ var theView view
 // showView returns when the window is closed. It ends the process if the window
 // cannot be shown, which the panel notices.
 func showView() {
-	v := &theView
+	v, start := &theView, time.Now()
 	giveUp := func(err error) {
 		log.Printf("window: %v", err)
 		os.Exit(1)
 	}
+	// What can be known before anything shows.
+	if found, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString(""); err != nil || found == "" {
+		giveUp(fmt.Errorf("no WebView2: %v", err))
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		giveUp(err)
+	}
+	data := filepath.Join(cache, "Seam", "WebView2")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		giveUp(err)
+	}
+
 	if err := v.create(); err != nil {
 		giveUp(err)
 	}
+	v.show() // empty at first, but right away
 	go v.read()
 	// The first time, the browser engine sets itself up, which takes a while. If
 	// it cannot, it does not always say so.
@@ -80,14 +95,6 @@ func showView() {
 		}
 	})
 
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		giveUp(err)
-	}
-	data := filepath.Join(cache, "Seam", "WebView2")
-	if err := os.MkdirAll(data, 0o755); err != nil {
-		giveUp(err)
-	}
 	web := edge.NewChromium()
 	web.SetErrorCallback(giveUp)
 	web.DataPath = data
@@ -97,6 +104,7 @@ func showView() {
 	}
 	web.Embed(v.hwnd)
 	v.web = web
+	v.loaded = func() { log.Printf("window: loaded in %v", time.Since(start).Round(time.Millisecond)) }
 	if s, err := web.GetSettings(); err != nil {
 		giveUp(err)
 	} else {
@@ -116,6 +124,13 @@ func showView() {
 	}
 	if v.mica {
 		web.SetBackgroundColour(0, 0, 0, 0)
+	} else {
+		c := baseColor()
+		web.SetBackgroundColour(c, c, c, 255)
+	}
+	if r, _, _ := procIsMinimized.Call(v.hwnd); r != 0 { // already
+		v.hidden = true
+		web.Hide()
 	}
 	web.Resize()
 	web.NavigateToString(viewPage)
@@ -123,19 +138,18 @@ func showView() {
 }
 
 func (v *view) create() error {
-	const overlapped, byDefault = 0xCF0000, 0
-	black, _, _ := procStockObject.Call(4) // where it is black, Mica shows
-	wc := windowClass{proc: syscall.NewCallback(viewMessage), instance: instance(), name: wide(viewClass), background: black,
+	wc := windowClass{proc: syscall.NewCallback(viewMessage), instance: instance(), name: wide(viewClass),
 		icon: loadIcon("APP", metric(11)), smallIcon: loadIcon("APP", metric(49))}
-	const arrow = 32512
-	wc.cursor, _, _ = user32.NewProc("LoadCursorW").Call(0, arrow)
+	const arrowAndBusy = 32650 // until the page covers the window
+	wc.cursor, _, _ = user32.NewProc("LoadCursorW").Call(0, arrowAndBusy)
 	wc.size = uint32(unsafe.Sizeof(wc))
 	if r, _, err := procRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
 		return err
 	}
+	const overlapped = 0xCF0000
 	x, y, w, h := place(600, 760)
 	hwnd, _, err := procCreateWindowEx.Call(0, uintptr(unsafe.Pointer(wide(viewClass))), uintptr(unsafe.Pointer(wide("Seam"))),
-		overlapped, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0, 0, instance(), byDefault)
+		overlapped, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0, 0, instance(), 0)
 	if hwnd == 0 {
 		return err
 	}
@@ -148,6 +162,13 @@ func (v *view) create() error {
 		r, _, _ := procExtendFrame.Call(hwnd, uintptr(unsafe.Pointer(&all)))
 		v.mica = r == 0
 	}
+	background := uintptr(0) // black, where Mica shows
+	if !v.mica {
+		background = uintptr(baseColor()) * 0x010101
+	}
+	brush, _, _ := gdi32.NewProc("CreateSolidBrush").Call(background)
+	const classBackground = ^uintptr(9) // -10
+	user32.NewProc("SetClassLongPtrW").Call(hwnd, classBackground, brush)
 	v.colors()
 	return nil
 }
@@ -203,6 +224,14 @@ func (v *view) colors() look {
 	return l
 }
 
+// baseColor is the gray of an empty window, --base in the page.
+func baseColor() uint8 {
+	if lightTheme() {
+		return 0xF3
+	}
+	return 0x20
+}
+
 func lightTheme() bool {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE)
 	if err != nil {
@@ -251,10 +280,13 @@ func (v *view) update() {
 	}
 	v.call("show", state)
 	var s struct{ Front int }
-	if json.Unmarshal(state, &s) == nil && s.Front != v.front {
-		v.front = s.Front
+	if json.Unmarshal(state, &s) != nil || s.Front == v.front {
+		return
+	}
+	if v.front != 0 { // the first request is what started it
 		v.show()
 	}
+	v.front = s.Front
 }
 
 func (v *view) show() {
@@ -264,13 +296,6 @@ func (v *view) show() {
 		how = restore
 	}
 	procShowWindow.Call(v.hwnd, how)
-	if !v.shown {
-		v.shown = true
-		// Made in a window that was hidden, the page would stay blank.
-		// https://github.com/MicrosoftEdge/WebView2Feedback/issues/1077
-		v.web.Hide()
-		v.web.Show()
-	}
 	// Windows may refuse to make it the active window, when nobody clicked
 	// anything. This way it can at least be seen.
 	const topmost, notTopmost, noSizeNoMove = ^uintptr(0), ^uintptr(1), 0x3
@@ -298,6 +323,9 @@ func viewMessage(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		procSetWindowPos.Call(hwnd, 0, uintptr(r.left), uintptr(r.top), uintptr(r.right-r.left), uintptr(r.bottom-r.top), noZOrder|noActivate)
 		return 0
 	case wmDestroy:
+		if v.web == nil { // closed while still loading
+			os.Exit(0)
+		}
 		procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -307,7 +335,15 @@ func viewMessage(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case wmSize:
 		const minimized = 1
-		if wParam != minimized {
+		if hide := wParam == minimized; hide != v.hidden {
+			v.hidden = hide
+			if hide {
+				v.web.Hide()
+			} else {
+				v.web.Show()
+			}
+		}
+		if !v.hidden {
 			v.web.Resize()
 		}
 	case wmMove:
@@ -316,6 +352,7 @@ func viewMessage(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		v.web.Focus()
 	case msgReady:
 		v.ready.Store(true)
+		v.loaded()
 		v.recolor()
 		v.update()
 	case msgView:

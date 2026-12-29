@@ -430,9 +430,9 @@ type ui struct {
 }
 
 type element struct {
-	X, Y, W, H        int32
-	Type, State, Help string
-	Enabled           bool
+	X, Y, W, H  int32
+	Type, State string
+	Enabled     bool
 }
 
 func (u *ui) start(t *testing.T) {
@@ -529,9 +529,8 @@ const (
 func TestApp(t *testing.T) {
 	a := startApp(t, nil)
 	u := &a.ui
-	start := time.Now()
 	eventually(t, "the window", func() bool { return findWindow(viewClass) != 0 })
-	t.Logf("the window took %v", time.Since(start))
+	u.shot("0-loading.png")
 	u.see("Looking for your Mac…")
 	u.shot("1-looking.png")
 
@@ -605,8 +604,8 @@ func TestApp(t *testing.T) {
 	a.say("go pc")
 	time.Sleep(200 * time.Millisecond)
 	at := cursor()
-	a.say("move 50 40")
-	eventually(t, "the pointer", func() bool { return cursor() == point{at.x + 50, at.y + 40} })
+	a.say("move 80 40") // at a speed of 1.25
+	eventually(t, "the pointer", func() bool { c := cursor(); return abs(c.x-at.x-100) <= 1 && abs(c.y-at.y-50) <= 1 })
 	a.say("key 42 1")
 	eventually(t, "Shift", func() bool { return isDown(0xA0) })
 	a.say("go mac")
@@ -638,10 +637,7 @@ func TestApp(t *testing.T) {
 	u.shot("8-menu.png")
 	post(tray, cancelMode, 0, 0)
 
-	start = time.Now()
 	post(tray, msgTray, 500|400<<16, leftClick)
-	eventually(t, "the window", func() bool { return findWindow(viewClass) != 0 })
-	t.Logf("the window took %v the second time", time.Since(start))
 	u.see("Connected to " + macName)
 
 	// A window that crashes comes back, and Seam does not notice.
@@ -746,10 +742,19 @@ func TestWindowHangs(t *testing.T) {
 func TestBackground(t *testing.T) {
 	needsDesktop(t)
 	a := startApp(t, nil)
-	eventually(t, "the window of a normal start", func() bool { return findWindow(viewClass) != 0 })
+	opened, gone := func() bool { return findWindow(viewClass) != 0 }, func() bool { return findWindow(viewClass) == 0 }
+	eventually(t, "the window of a normal start", opened)
+	post(findWindow(viewClass), wmClose, 0, 0) // before it has loaded
+	eventually(t, "the window closes", gone)
+	time.Sleep(300 * time.Millisecond)
+	post(findWindow(trayClass), msgTray, 500|400<<16, leftClick)
+	eventually(t, "the window opens again", opened)
+	if b, _ := os.ReadFile(filepath.Join(a.dir, "Seam", "seam.log")); strings.Contains(string(b), "the window ended") {
+		t.Error("closing it early looked like a crash")
+	}
 	post(findWindow(trayClass), wmClose, 0, 0)
 	a.quit()
-	eventually(t, "the window closes too", func() bool { return findWindow(viewClass) == 0 })
+	eventually(t, "the window closes too", gone)
 
 	quiet := a.run("-background")
 	if err := quiet.Start(); err != nil {
