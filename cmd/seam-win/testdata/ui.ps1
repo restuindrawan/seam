@@ -32,8 +32,16 @@ function Find($hwnd, $name) {
     # last one is on top.
     $usable = @($found | Where-Object { State $_ })
     $e = if ($usable) { $usable[-1] } else { $found[0] }
-    if ($p = Pattern $e ([System.Windows.Automation.ScrollItemPattern])) { $p.ScrollIntoView() }
+    $window = $Element::FromHandle([IntPtr][int64]$hwnd).Current.BoundingRectangle
     $r = $e.Current.BoundingRectangle
+    if (!$window.Contains($r) -and ($p = Pattern $e ([System.Windows.Automation.ScrollItemPattern]))) {
+        $p.ScrollIntoView()
+        do { # until it has got there
+            $before = $r
+            Start-Sleep -Milliseconds 150
+            $r = $e.Current.BoundingRectangle
+        } while ($r -ne $before -or !$window.Contains($r) -and ++$tries -lt 20)
+    }
     ConvertTo-Json -Compress @{
         X = [int]$r.X; Y = [int]$r.Y; W = [int]$r.Width; H = [int]$r.Height
         Type = $e.Current.ControlType.ProgrammaticName; State = "$(State $e)"; Enabled = $e.Current.IsEnabled

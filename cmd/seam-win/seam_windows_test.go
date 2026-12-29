@@ -530,8 +530,9 @@ func TestApp(t *testing.T) {
 	a := startApp(t, nil)
 	u := &a.ui
 	start := time.Now()
-	u.see("Looking for your Mac…")
+	eventually(t, "the window", func() bool { return findWindow(viewClass) != 0 })
 	t.Logf("the window took %v", time.Since(start))
+	u.see("Looking for your Mac…")
 	u.shot("1-looking.png")
 
 	a.startMac()
@@ -639,8 +640,9 @@ func TestApp(t *testing.T) {
 
 	start = time.Now()
 	post(tray, msgTray, 500|400<<16, leftClick)
-	u.see("Connected to " + macName)
+	eventually(t, "the window", func() bool { return findWindow(viewClass) != 0 })
 	t.Logf("the window took %v the second time", time.Since(start))
+	u.see("Connected to " + macName)
 
 	// A window that crashes comes back, and Seam does not notice.
 	var pid uint32

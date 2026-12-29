@@ -35,11 +35,15 @@
   --icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
 }
 * { box-sizing: border-box; margin: 0; }
+::-webkit-scrollbar { width: 14px; }
+::-webkit-scrollbar-thumb { border: 4px solid transparent; border-radius: 7px; background: var(--strong) padding-box; }
+::-webkit-scrollbar-thumb:hover { border-width: 3px; }
 [hidden] { display: none !important; }
-html { scrollbar-width: thin; scrollbar-color: var(--strong) transparent; scrollbar-gutter: stable both-edges; background: var(--base); }
+/* The body scrolls, not the page, so that dialogs dim the scrollbar too. */
+html { height: 100%; overflow: hidden; background: var(--base); }
 html.mica { background: transparent; }
-body { font: 14px/20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); user-select: none; cursor: default; }
-main { max-width: 760px; margin: auto; padding: 12px 16px 24px; }
+body { height: 100%; overflow: hidden auto; scrollbar-gutter: stable both-edges; font: 14px/20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); user-select: none; cursor: default; }
+main { max-width: 760px; margin: auto; padding: 12px 12px 24px; }
 h1, .number { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
 h1 { font-size: 20px; line-height: 28px; font-weight: 600; }
 h2 { font-size: 14px; line-height: 20px; font-weight: 600; margin: 24px 0 8px 1px; }
