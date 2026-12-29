@@ -23,18 +23,18 @@ Both computers have to be on the same network and run the same version of Seam.
 1. Put `seam.exe` in a folder of its own, for example `C:\Users\you\Seam`, and
    open it. Windows may warn about an unknown publisher: choose **More info**,
    then **Run anyway**.
-2. Seam appears next to the clock. Windows hides new icons behind the **^**; drag
-   it out to keep it in view.
+2. Seam's window opens. When you close it, Seam stays next to the clock. Windows
+   hides new icons behind the **^**; drag it out to keep it in view.
 
 The PC finds the Mac by itself and both show the same six digits. If they match,
 click **Allow** on the Mac and **Connect** on the PC. They remember each other.
 
-If the PC does not find the Mac, quit Seam on the PC and give it the address:
-`seam.exe -mac MAC-IP`. This is remembered; `seam.exe -mac auto` undoes it.
+If the PC does not find the Mac, enter the Mac's IP address in Seam's window on
+the PC, under **Address of the Mac**.
 
 ## Using it
 
-Click Seam in the Mac's menu bar, or next to the clock on the PC, to:
+Click Seam in the Mac's menu bar, or its icon next to the clock on the PC, to:
 
 - **choose whose keyboard and mouse to use**, the Mac's or the PC's
 - **keep a device to its own computer.** On the Mac you can turn off sharing for
@@ -42,9 +42,14 @@ Click Seam in the Mac's menu bar, or next to the clock on the PC, to:
   not say which keyboard a key was pressed on, so keyboards follow the pointer.
 - turn the shared clipboard on or off
 
-Seam Settings on the Mac also has opening at login, the pointer and scrolling
-speeds, what ⌘, ⌥ and ⌃ do in Windows, and the paired computers. To pair another
-PC, choose **Connect a PC…** under Computers.
+Seam Settings on the Mac and the window on the PC also have the pointer and
+scrolling speeds, starting Seam by itself, and the paired computers. What ⌘, ⌥
+and ⌃ do in Windows is set on the Mac. To pair another PC, choose **Connect a
+PC…** under Computers on the Mac. A PC that already has a Mac also has to choose
+**Use another Mac**.
+
+On the PC, a right click on the icon changes whose keyboard and mouse to use
+without opening the window.
 
 | On a Mac keyboard | In Windows |
 | --- | --- |
@@ -114,7 +119,8 @@ contain what you type or copy.
 ## Development
 
 - `make` builds both apps on a Mac with Xcode 26 or later and Go 1.27 or later.
-- `make test` runs the tests. The ones that need Windows run on GitHub.
+- `make test` runs the tests. The ones that need Windows run on GitHub, where they
+  use the finished app with a real mouse pointer and keep pictures of it.
 - `go run ./cmd/seam-sim -as pc -dir /tmp/sim -yes` plays the other computer and
   prints the input it gets. Quit the real one first.
 
@@ -125,8 +131,14 @@ contain what you type or copy.
 | `internal/clip` | clipboard syncing and conversion |
 | `internal/engine` | what both apps share: the above, connected, and settings |
 | `cmd/seam-mac`, `app` | the Mac app: input in Go and Objective-C, interface in Swift |
-| `cmd/seam-win` | the Windows app |
+| `cmd/seam-win` | the Windows app; `view.html` is its window |
+
+The window on the PC is drawn by WebView2, the browser engine that is part of
+Windows 11. It is a process of its own that only exists while the window is open,
+so that trouble there cannot stop the keyboard and mouse. If a PC does not have
+WebView2, the menu of the icon has the settings instead.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The Windows app includes other people's work, see
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

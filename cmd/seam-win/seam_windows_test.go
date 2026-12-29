@@ -718,6 +718,28 @@ func TestWithoutWindow(t *testing.T) {
 	a.quit()
 }
 
+// TestWindowHangs is for when the browser engine starts but never gets anywhere.
+func TestWindowHangs(t *testing.T) {
+	a := startApp(t, func(dir string) {
+		data := filepath.Join(dir, "Seam", "WebView2")
+		os.Mkdir(data, 0o755)
+		os.WriteFile(filepath.Join(data, "EBWebView"), nil, 0o644) // where it wants a folder
+	})
+	ended := func() bool {
+		b, _ := os.ReadFile(filepath.Join(a.dir, "Seam", "seam.log"))
+		return strings.Contains(string(b), "the window ended")
+	}
+	for end := time.Now().Add(25 * time.Second); !ended() && time.Now().Before(end); {
+		time.Sleep(100 * time.Millisecond)
+	}
+	a.ui.shot("22-hung.png")
+	if !ended() {
+		t.Fatal("still waiting for the window")
+	}
+	post(findWindow(trayClass), wmClose, 0, 0)
+	a.quit()
+}
+
 // TestBackground is how Windows starts Seam.
 func TestBackground(t *testing.T) {
 	needsDesktop(t)

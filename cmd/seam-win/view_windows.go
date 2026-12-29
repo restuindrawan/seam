@@ -53,6 +53,7 @@ type view struct {
 	mu     sync.Mutex
 	latest []byte
 	ready  atomic.Bool
+	shown  bool
 	front  int // the last request to come to the front that was followed
 }
 
@@ -70,7 +71,9 @@ func showView() {
 		giveUp(err)
 	}
 	go v.read()
-	const longEnough = 30 * time.Second // the first time, the browser engine sets itself up
+	// The first time, the browser engine sets itself up, which takes a while. If
+	// it cannot, it does not always say so.
+	const longEnough = 20 * time.Second
 	time.AfterFunc(longEnough, func() {
 		if !v.ready.Load() {
 			giveUp(fmt.Errorf("not ready after %v", longEnough))
@@ -81,9 +84,13 @@ func showView() {
 	if err != nil {
 		giveUp(err)
 	}
+	data := filepath.Join(cache, "Seam", "WebView2")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		giveUp(err)
+	}
 	web := edge.NewChromium()
 	web.SetErrorCallback(giveUp)
-	web.DataPath = filepath.Join(cache, "Seam", "WebView2")
+	web.DataPath = data
 	web.MessageCallback = v.chosen
 	web.ProcessFailedCallback = func(*edge.ICoreWebView2, *edge.ICoreWebView2ProcessFailedEventArgs) {
 		giveUp(fmt.Errorf("the browser engine stopped"))
@@ -257,6 +264,13 @@ func (v *view) show() {
 		how = restore
 	}
 	procShowWindow.Call(v.hwnd, how)
+	if !v.shown {
+		v.shown = true
+		// Made in a window that was hidden, the page would stay blank.
+		// https://github.com/MicrosoftEdge/WebView2Feedback/issues/1077
+		v.web.Hide()
+		v.web.Show()
+	}
 	// Windows may refuse to make it the active window, when nobody clicked
 	// anything. This way it can at least be seen.
 	const topmost, notTopmost, noSizeNoMove = ^uintptr(0), ^uintptr(1), 0x3

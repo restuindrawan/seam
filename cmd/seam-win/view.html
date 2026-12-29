@@ -85,6 +85,7 @@ button.accent:active { background: color-mix(in srgb, var(--accent) 80%, transpa
 button.plain { min-width: 0; border-color: transparent; background: transparent; }
 button.plain:hover { background: var(--hollow-over); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+dialog:focus-visible { outline: none; }
 :disabled { color: var(--text-off); }
 
 input[type=checkbox], input[type=radio] { appearance: none; flex: none; position: relative; border: 1px solid var(--strong); background: var(--hollow); transition: background-color var(--quick) linear; }
@@ -132,7 +133,8 @@ footer .end { margin-inline-start: auto; }
 
 /* ---- Dialogs */
 dialog { width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 32px); margin: auto; padding: 0; border: 1px solid light-dark(rgb(117 117 117 / .4), rgb(117 117 117 / .4)); border-radius: 8px; background: light-dark(#fff, #2b2b2b); color: inherit; box-shadow: 0 32px 64px rgb(0 0 0 / .19), 0 2px 21px rgb(0 0 0 / .15); overflow: auto; outline: none; }
-dialog::backdrop { background: rgb(0 0 0 / .3); }
+dialog:modal, dialog::backdrop { overscroll-behavior: contain; }
+dialog::backdrop { overflow: hidden; background: rgb(0 0 0 / .3); }
 dialog[open] { animation: appear 250ms var(--ease); }
 dialog[open]::backdrop { animation: fade 167ms linear; }
 @keyframes appear { from { opacity: 0; scale: 1.05; } }
