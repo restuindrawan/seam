@@ -22,26 +22,40 @@ type rig struct {
 }
 
 // setup is the real arrangement: two 1720×1440 halves of one ultrawide.
-func setup(t *testing.T) *rig {
+func setup(t *testing.T, edge Edge) *rig {
 	t.Helper()
 	r := &rig{host: &fakeHost{}}
-	s, err := New(r.host, Options{1, 1, "ctrl", "alt", "win"})
-	if err != nil {
-		t.Fatal(err)
+	r.Switcher = New(r.host, edge, func() {})
+	if edge == Right {
+		k, err := NewKeymap("ctrl", "alt", "win")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.SetKeys(k.ToPC)
 	}
-	r.Switcher = s
-	s.SetDisplays([]Rect{{0, 0, 1720, 1440}})
-	s.Attach(func(m link.Msg) { r.sent = append(r.sent, m) })
-	s.SetPCScreen(1720, 1440)
+	r.SetDisplays([]Rect{{0, 0, 1720, 1440}})
+	r.SetHosting(true)
+	r.Attach(func(m link.Msg) { r.sent = append(r.sent, m) })
+	r.SetThereScreen(1720, 1440)
 	return r
 }
 
 func (r *rig) take() []link.Msg { s := r.sent; r.sent = nil; return s }
 
+// push moves the mouse the way the system reports it, from the edge outwards.
+func (r *rig) push(y float64) bool {
+	if r.edge == Right {
+		return r.move(Point{1719.9, y}, 5, 0)
+	}
+	return r.Move(Point{0, y}, Point{-5, y}, -5, 0, true)
+}
+
+func (r *rig) move(at Point, dx, dy float64) bool { return r.Move(at, at, dx, dy, true) }
+
 func (r *rig) cross(t *testing.T) {
 	t.Helper()
-	if !r.Move(Point{1719.9, 720}, 5, 0) {
-		t.Fatal("pushing right at the edge should cross")
+	if !r.push(720) {
+		t.Fatal("pushing at the edge should cross")
 	}
 	r.take()
 }
@@ -56,170 +70,237 @@ func (r *rig) expect(t *testing.T, want ...link.Msg) {
 func pixel(m link.Msg) (int, int) { return int(m.A) * 1720 / 65536, int(m.B) * 1440 / 65536 }
 
 func TestCrossAndReturnKeepsHeight(t *testing.T) {
-	r := setup(t)
-	if r.Move(Point{1000, 300}, 5, 0) || r.Move(Point{1719.9, 300}, 0, 5) {
-		t.Fatal("must not cross mid-screen or without pushing right")
-	}
-	if !r.Move(Point{1719.9, 300}, 5, 0) || r.host.captured != 1 {
-		t.Fatal("should cross and capture")
-	}
-	got := r.take()
-	if len(got) != 2 || got[0].Type != link.Enter || got[1].Type != link.Move {
-		t.Fatalf("sent %v", got)
-	}
-	if x, y := pixel(got[1]); x != 0 || y != 300 {
-		t.Fatalf("arrived at %d,%d; want 0,300", x, y)
-	}
-	r.Move(Point{}, 40, 100)
-	if x, y := pixel(r.take()[0]); x != 40 || y != 400 {
-		t.Fatalf("moved to %d,%d; want 40,400", x, y)
-	}
-	r.Move(Point{}, -60, 0)
-	r.expect(t, link.Msg{Type: link.Leave})
-	if r.host.captured != 0 || r.host.at != (Point{1718, 400}) {
-		t.Fatalf("returned to %v, captured %d", r.host.at, r.host.captured)
+	for _, c := range []struct {
+		name          string
+		edge          Edge
+		enterX, homeX int
+		inward        float64
+	}{{"Mac hosts", Right, 0, 1718, 1}, {"PC hosts", Left, 1719, 1, -1}} {
+		t.Run(c.name, func(t *testing.T) {
+			r := setup(t, c.edge)
+			mid, edgeP := Point{800, 300}, Point{1719.9, 300}
+			if c.edge == Left {
+				edgeP.X = 0
+			}
+			if r.move(mid, 5*c.inward, 0) || r.move(edgeP, 0, 5) || r.move(edgeP, -5*c.inward, 0) {
+				t.Fatal("must only cross when pushing outwards at the edge")
+			}
+			if !r.push(300) || r.host.captured != 1 || !r.Away() {
+				t.Fatal("should cross and capture")
+			}
+			got := r.take()
+			if len(got) != 2 || got[0].Type != link.Enter || got[1].Type != link.Move {
+				t.Fatalf("sent %v", got)
+			}
+			if x, y := pixel(got[1]); x != c.enterX || y != 300 {
+				t.Fatalf("arrived at %d,%d; want %d,300", x, y, c.enterX)
+			}
+			r.move(Point{}, 40*c.inward, 100)
+			if x, y := pixel(r.take()[0]); x != c.enterX+int(40*c.inward) || y != 400 {
+				t.Fatalf("moved to %d,%d", x, y)
+			}
+			r.move(Point{}, -60*c.inward, 0)
+			r.expect(t, link.Msg{Type: link.Leave})
+			if r.host.captured != 0 || r.host.at != (Point{float64(c.homeX), 400}) {
+				t.Fatalf("returned to %v, captured %d", r.host.at, r.host.captured)
+			}
+		})
 	}
 }
 
-func TestPointerStaysInsidePCScreen(t *testing.T) {
-	r := setup(t)
+func TestPointerStaysInsideTheOtherScreen(t *testing.T) {
+	r := setup(t, Right)
 	r.cross(t)
-	r.Move(Point{}, 99999, 99999)
+	r.move(Point{}, 99999, 99999)
 	if x, y := pixel(r.take()[0]); x != 1719 || y != 1439 {
 		t.Fatalf("got %d,%d", x, y)
 	}
 }
 
 func TestNoCrossingWhileDragging(t *testing.T) {
-	r := setup(t)
-	r.Button(ButtonLeft, true)
-	if r.Move(Point{1719.9, 10}, 5, 0) {
-		t.Fatal("crossed during a Mac drag")
+	r := setup(t, Right)
+	r.Button(ButtonLeft, true, true)
+	if r.push(10) {
+		t.Fatal("crossed during a drag here")
 	}
-	r.Button(ButtonLeft, false)
+	r.Button(ButtonLeft, false, true)
 	r.cross(t)
-	r.Button(ButtonLeft, true)
-	r.Move(Point{}, -500, 0)
-	if _, onPC := r.State(); !onPC {
-		t.Fatal("returned during a PC drag")
+	r.Button(ButtonLeft, true, true)
+	r.move(Point{}, -500, 0)
+	if !r.Away() {
+		t.Fatal("returned during a drag there")
 	}
-	r.Button(ButtonLeft, false)
-	r.Move(Point{}, -1, 0)
-	if _, onPC := r.State(); onPC {
+	r.Button(ButtonLeft, false, true)
+	r.move(Point{}, -1, 0)
+	if r.Away() {
 		t.Fatal("should return once the button is up")
 	}
 }
 
 func TestOnlyOuterEdgeCrosses(t *testing.T) {
-	r := setup(t)
+	r := setup(t, Right)
 	r.SetDisplays([]Rect{{0, 0, 1720, 1440}, {1720, 0, 1000, 700}})
-	if r.Move(Point{1719.9, 300}, 5, 0) {
-		t.Fatal("crossed into the PC where another Mac display continues")
+	if r.push(300) {
+		t.Fatal("crossed where another display continues")
 	}
-	if !r.Move(Point{1719.9, 1000}, 5, 0) {
+	if !r.push(1000) {
 		t.Fatal("should cross below the smaller display")
+	}
+
+	r = setup(t, Left)
+	r.SetDisplays([]Rect{{0, 0, 1720, 1440}, {-1000, 0, 1000, 700}})
+	if r.push(300) {
+		t.Fatal("crossed where another display continues")
+	}
+	if !r.push(1000) || !func() bool { r.leave(); return r.Move(Point{-990, 5}, Point{-1020, 5}, -30, 0, true) }() {
+		t.Fatal("should cross at both outer edges")
 	}
 }
 
 func TestDisconnectBringsPointerHome(t *testing.T) {
-	r := setup(t)
+	r := setup(t, Right)
 	r.cross(t)
 	r.Detach()
-	if r.host.captured != 0 {
-		t.Fatal("pointer still captured")
+	if r.host.captured != 0 || r.push(10) {
+		t.Fatal("pointer still captured, or crossed to nothing")
 	}
-	if r.Move(Point{1719.9, 10}, 5, 0) {
-		t.Fatal("crossed with no PC")
+}
+
+func TestOnlyTheHostCrosses(t *testing.T) {
+	r := setup(t, Right)
+	r.cross(t)
+	r.SetHosting(false)
+	if r.host.captured != 0 || r.push(10) || r.Switch(ToPC) && r.Away() {
+		t.Fatal("the other computer hosts now")
+	}
+}
+
+func TestUnsharedDevicesStayHere(t *testing.T) {
+	r := setup(t, Right)
+	if r.Move(Point{1719.9, 9}, Point{1719.9, 9}, 5, 0, false) {
+		t.Fatal("an unshared mouse crossed")
+	}
+	r.cross(t)
+	if r.Key(0, true, false) || r.Key(0, false, false) {
+		t.Fatal("an unshared keyboard must keep typing here")
+	}
+	r.expect(t)
+	r.Move(Point{}, Point{}, 3, 3, false)
+	if !r.Away() {
+		t.Fatal("a nudge should not take the pointer back")
+	}
+	r.Move(Point{}, Point{}, 30, 0, false)
+	if r.Away() {
+		t.Fatal("using the unshared mouse should bring the pointer back")
+	}
+	r.cross(t)
+	r.Button(ButtonLeft, true, false)
+	if r.Away() {
+		t.Fatal("clicking the unshared mouse should bring the pointer back")
 	}
 }
 
 func TestShortcutKeysTranslate(t *testing.T) {
-	r := setup(t)
+	r := setup(t, Right)
 	r.cross(t)
-	r.Modifier(keyLeftCmd, flagCommand|0x8)
-	r.Key(8, true, flagCommand|0x8) // C
-	r.Key(8, false, flagCommand|0x8)
-	r.Modifier(keyLeftCmd, 0)
+	r.Modifier(keyLeftCmd, true, true)
+	r.Key(8, true, true) // C
+	r.Key(8, false, true)
+	r.Modifier(keyLeftCmd, false, true)
 	r.expect(t,
 		link.Msg{Type: link.Key, A: 0x1D, B: 1}, link.Msg{Type: link.Key, A: 0x2E, B: 1},
 		link.Msg{Type: link.Key, A: 0x2E, B: 0}, link.Msg{Type: link.Key, A: 0x1D, B: 0})
 }
 
-func TestKeyHeldWhileEnteringIsReleasedOnMac(t *testing.T) {
-	r := setup(t)
-	r.Modifier(keyLeftShift, 0x2)
-	r.Key(0, true, 0)
+func TestKeyHeldWhileEnteringIsReleasedHere(t *testing.T) {
+	r := setup(t, Right)
+	r.Modifier(keyLeftShift, true, true)
+	r.Key(0, true, true)
 	r.cross(t)
-	if !r.Key(0, true, 0) {
-		t.Error("repeat of a Mac key should stop")
+	if !r.Key(0, true, true) {
+		t.Error("the repeat should stop")
 	}
-	if r.Key(0, false, 0) || r.Modifier(keyLeftShift, 0) {
-		t.Error("Mac must see the releases")
+	if r.Key(0, false, true) || r.Modifier(keyLeftShift, false, true) {
+		t.Error("the releases belong here")
 	}
 	r.expect(t)
-	r.Key(0, true, 0) // a fresh press belongs to the PC
+	r.Key(0, true, true) // a fresh press belongs there
 	r.expect(t, link.Msg{Type: link.Key, A: 0x1E, B: 1})
 }
 
-func TestKeyHeldWhileReturningDoesNotTypeOnMac(t *testing.T) {
-	r := setup(t)
+func TestKeyHeldWhileReturningDoesNotTypeHere(t *testing.T) {
+	r := setup(t, Right)
 	r.cross(t)
-	r.Key(0, true, 0)
-	r.Move(Point{}, -5, 0)
-	if !r.Key(0, true, 0) || !r.Key(0, false, 0) {
-		t.Error("the held key leaked onto the Mac")
+	r.Key(0, true, true)
+	r.move(Point{}, -5, 0)
+	if !r.Key(0, true, true) || !r.Key(0, false, true) {
+		t.Error("the held key leaked")
 	}
-	if r.Key(0, true, 0) {
-		t.Error("a fresh press belongs to the Mac")
+	if r.Key(0, true, true) {
+		t.Error("a fresh press belongs here")
 	}
 }
 
-func TestHotkeys(t *testing.T) {
-	r := setup(t)
-	r.Key(keyArrowRight, true, hotkeyFlags)
-	if _, onPC := r.State(); !onPC {
-		t.Fatal("⌃⌥⌘→ should go to the PC")
+func TestSwitchWithKeyboard(t *testing.T) {
+	for _, edge := range []Edge{Right, Left} {
+		r := setup(t, edge)
+		out, home := ToPC, ToMac
+		if edge == Left {
+			out, home = ToMac, ToPC
+		}
+		if r.Switch(Nowhere) || !r.Switch(home) || r.Away() || !r.Switch(out) || !r.Away() {
+			t.Fatal("should go over")
+		}
+		r.Button(ButtonLeft, true, true) // must work even mid-drag: it is the way out
+		if r.Switch(home); r.Away() || r.host.captured != 0 {
+			t.Fatal("should return")
+		}
 	}
-	r.Button(ButtonLeft, true) // must work even mid-drag: it is the way out
-	r.Key(keyArrowLeft, true, hotkeyFlags)
-	if _, onPC := r.State(); onPC || r.host.captured != 0 {
-		t.Fatal("⌃⌥⌘← should return")
+	if MacDirection(keyArrowRight, hotkeyFlags|0x9) != ToPC || MacDirection(keyArrowRight, flagCommand) != Nowhere {
+		t.Fatal("shortcut not recognised")
 	}
 }
 
-func TestWheel(t *testing.T) {
-	r := setup(t)
+func TestWheelAddsUpFractions(t *testing.T) {
+	r := setup(t, Right)
 	r.cross(t)
-	r.Wheel(0, 3, false)
-	r.expect(t, link.Msg{Type: link.Wheel, B: 120})
-	r.Wheel(10, 0, true)
-	r.expect(t, link.Msg{Type: link.Wheel, A: -12})
-	for range 5 { // small amounts add up instead of being lost
-		r.Wheel(0, 0.25, true)
+	r.Wheel(-12, 120, true)
+	r.expect(t, link.Msg{Type: link.Wheel, A: -12, B: 120})
+	for range 5 {
+		r.Wheel(0, 0.3, true)
 	}
 	r.expect(t, link.Msg{Type: link.Wheel, B: 1})
 }
 
-func TestCapsLockIsAFullPress(t *testing.T) {
-	r := setup(t)
+func TestResetForgetsHeldKeys(t *testing.T) {
+	r := setup(t, Left)
 	r.cross(t)
-	r.Modifier(keyCapsLock, 1<<16)
-	r.expect(t, link.Msg{Type: link.Key, A: 0x3A, B: 1}, link.Msg{Type: link.Key, A: 0x3A, B: 0})
+	r.Key(0x1D, true, true)
+	r.Reset() // Ctrl+Alt+Del: the release is never reported
+	if r.Away() || r.Key(0x1D, true, true) {
+		t.Fatal("still away or key still held")
+	}
 }
 
-func TestScanCodesAreUnique(t *testing.T) {
-	m, err := buildKeymap("ctrl", "alt", "win")
+func TestKeymapWorksBothWays(t *testing.T) {
+	k, err := NewKeymap("ctrl", "alt", "win")
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[int32]int{}
-	for k, v := range m {
-		if o, dup := seen[v]; dup {
-			t.Errorf("Mac keys %d and %d both send %#x", k, o, v)
+	for mac, pc := range k.toPC {
+		if back, ok := k.ToMac(pc); !ok || back != mac {
+			t.Errorf("Mac key %d becomes %#x, which becomes %d", mac, pc, back)
 		}
-		seen[v] = k
 	}
-	if _, err := buildKeymap("cmd", "alt", "win"); err == nil {
+	// Two Mac keys on one PC key must still leave every PC key usable.
+	k, _ = NewKeymap("ctrl", "alt", "ctrl")
+	if m, _ := k.ToMac(0x1D); m != keyLeftCmd {
+		t.Errorf("Ctrl became %d", m)
+	}
+	if m, ok := k.ToMac(0xE05B); !ok || m != keyLeftCmd {
+		t.Errorf("Win became %d", m)
+	}
+	if _, err := NewKeymap("cmd", "alt", "win"); err == nil {
 		t.Error("bad modifier name accepted")
 	}
 }

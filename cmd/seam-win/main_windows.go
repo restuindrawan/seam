@@ -1,109 +1,116 @@
-// Seam for Windows: receives keyboard and mouse input from the Mac on its left.
+// Seam for Windows: an icon next to the clock that connects this PC to the Mac
+// on its left.
 package main
 
 import (
-	"bufio"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
-	"net"
 	"os"
-	"os/signal"
-	"strconv"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"syscall"
-	"time"
+	"unsafe"
 
-	"seam/internal/client"
-	"seam/internal/clip"
 	"seam/internal/config"
-	"seam/internal/link"
+	"seam/internal/engine"
+)
+
+var version = "dev"
+
+var (
+	procCreateMutex = kernel32.NewProc("CreateMutexW")
+	procFindWindow  = user32.NewProc("FindWindowW")
 )
 
 func main() {
-	mac := flag.String("mac", "", "the Mac's IP address, if it is not found automatically")
-	code := flag.String("code", "", "pairing code shown in the Mac's menu bar")
+	runtime.LockOSThread() // windows belong to the thread that made them
+	mac := flag.String("mac", "", "the Mac's IP address, for networks where it is not found; auto to search again")
 	flag.Parse()
-	log.SetFlags(log.Ltime)
 
-	cfg, err := config.Load(config.Config{ShareClipboard: true})
+	if alreadyRunning() {
+		h, _, _ := procFindWindow.Call(uintptr(unsafe.Pointer(wide(trayClass))), 0)
+		post(h, msgAgain, 0, 0)
+		return
+	}
+	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("reading settings: %v", err)
+		fail("Seam could not read its settings.", err)
+	}
+	openLog()
+	log.Printf("Seam %s", version)
+	switch *mac {
+	case "":
+	case "auto":
+		cfg.MacAddress = ""
+	default:
+		cfg.MacAddress = *mac
 	}
 	if *mac != "" {
-		cfg.Mac = *mac
-	}
-	if *code != "" {
-		cfg.Code = *code
-	}
-	if cfg.Code, err = link.ParseCode(cfg.Code); err != nil {
-		cfg.Code = askCode()
-	}
-	save(cfg)
-
-	disableQuickEdit()
-	makeDPIAware()
-	inj := &injector{}
-	var cb *clip.Syncer
-	if cfg.ShareClipboard {
-		cb = clip.NewSyncer(newClipboard())
-		go cb.Run()
-	}
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, os.Interrupt, syscall.SIGTERM) // SIGTERM: window closed
-	go func() {
-		<-quit
-		inj.Restore()
-		os.Exit(0)
-	}()
-
-	log.Print("Looking for the Mac. Keep this window open; minimising it is fine.")
-	last := ""
-	for ; ; time.Sleep(time.Second) {
-		addr, err := address(cfg)
-		if err == nil {
-			err = client.Run(addr, cfg.Code, inj, cb, func() {
-				last = ""
-				log.Printf("Connected to %s. Push the pointer past the Mac's right edge.", addr)
-			})
+		if err := config.Save(cfg); err != nil {
+			log.Printf("could not save the settings: %v", err)
 		}
-		if errors.Is(err, link.ErrBadCode) {
-			fmt.Println("That pairing code does not match the Mac's.")
-			cfg.Code = askCode()
-			save(cfg)
-			continue
-		}
-		if s := err.Error(); s != last { // say it once, not every second
-			last = s
-			log.Printf("Not connected: %v. Retrying.", err)
-		}
+	}
+	if startsWithWindows() {
+		startWithWindows(true) // the program may have been moved
+	}
+	if err := run(cfg); err != nil {
+		fail("Seam could not start.", err)
 	}
 }
 
-func address(cfg config.Config) (string, error) {
-	if cfg.Mac != "" {
-		return net.JoinHostPort(cfg.Mac, strconv.Itoa(cfg.Port)), nil
+// run returns when Seam is asked to quit.
+func run(cfg config.Config) error {
+	t := &theTray
+	if err := t.create(); err != nil {
+		return err
 	}
-	return link.Discover(cfg.Port, 2*time.Second)
+	if err := watch.start(); err != nil {
+		return err
+	}
+	pc := newPlatform()
+	t.eng = engine.New(config.PC, cfg, pc, newClipboard(), func() { post(t.hwnd, msgChanged, 0, 0) })
+	watch.sw, watch.shared = t.eng.Switcher(), t.eng.Shared
+	t.signOut = pc.Restore
+	defer pc.Restore()
+
+	t.last = t.eng.State()
+	t.addIcon()
+	defer func() { t.shell(iconDelete, &notifyIcon{}) }()
+	if len(cfg.Peers) == 0 {
+		t.notify("Seam is looking for your Mac", "Open Seam on the Mac too. A number to compare appears on both.")
+	}
+	if err := t.eng.Start(); err != nil {
+		return err
+	}
+	runMessages()
+	return nil
 }
 
-func askCode() string {
-	in := bufio.NewScanner(os.Stdin)
-	for {
-		fmt.Print("Pairing code from the Mac's menu bar: ")
-		if !in.Scan() {
-			os.Exit(1)
-		}
-		code, err := link.ParseCode(in.Text())
-		if err == nil {
-			return code
-		}
-		fmt.Println("Not quite:", err)
-	}
+func alreadyRunning() bool {
+	const alreadyExists = syscall.Errno(183)
+	_, _, err := procCreateMutex.Call(0, 0, uintptr(unsafe.Pointer(wide(`Local\Seam`)))) // held until exit
+	return err == alreadyExists
 }
 
-func save(cfg config.Config) {
-	if err := config.Save(cfg); err != nil {
-		log.Printf("could not save settings: %v", err)
+func logPath() string {
+	dir, _ := os.UserConfigDir()
+	return filepath.Join(dir, "Seam", "seam.log")
+}
+
+func openLog() {
+	f, err := os.Create(logPath())
+	if err != nil {
+		return
 	}
+	log.SetOutput(f)
+	debug.SetCrashOutput(f, debug.CrashOptions{})
+}
+
+func fail(text string, err error) {
+	log.Printf("%s %v", text, err)
+	const iconError = 0x10
+	messageBox(fmt.Sprintf("%s\n\n%v", text, err), iconError)
+	os.Exit(1)
 }

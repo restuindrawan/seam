@@ -38,6 +38,7 @@ type Syncer struct {
 
 	mu   sync.Mutex
 	send func(link.Clip) // nil while not connected
+	off  bool
 
 	// Used only by Run.
 	seen    int64 // last change dealt with
@@ -59,6 +60,22 @@ func (s *Syncer) Attach(send func(link.Clip)) {
 }
 
 func (s *Syncer) Detach() { s.Attach(nil) }
+
+// SetSharing turns sharing off and on. Unlike copies made while disconnected,
+// what is copied while it is off is never sent.
+func (s *Syncer) SetSharing(on bool) {
+	if s != nil {
+		s.mu.Lock()
+		s.off = !on
+		s.mu.Unlock()
+	}
+}
+
+func (s *Syncer) sharing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.off
+}
 
 // Receive takes a copy made on the other computer. It never blocks: if an
 // earlier one is still waiting to be applied, the newer one replaces it.
@@ -85,7 +102,9 @@ func (s *Syncer) Run() {
 	for {
 		select {
 		case c := <-s.incoming:
-			s.apply(c)
+			if s.sharing() {
+				s.apply(c)
+			}
 		case <-tick.C:
 			s.poll()
 		}
@@ -109,6 +128,10 @@ func (s *Syncer) poll() {
 	send := s.send
 	s.mu.Unlock()
 	n := s.board.Count()
+	if !s.sharing() {
+		s.seen, s.current = n, n
+		return
+	}
 	if send == nil || n == s.seen {
 		return // a copy made while disconnected is sent on reconnecting
 	}

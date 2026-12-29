@@ -2,18 +2,15 @@ package main
 
 import (
 	"log"
-	"syscall"
+	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
 var (
-	user32                 = syscall.NewLazyDLL("user32.dll")
-	procSendInput          = user32.NewProc("SendInput")
-	procGetSystemMetrics   = user32.NewProc("GetSystemMetrics")
-	procSystemParameters   = user32.NewProc("SystemParametersInfoW")
-	procGetKeyState        = user32.NewProc("GetKeyState")
-	procSetDpiAwarenessCtx = user32.NewProc("SetProcessDpiAwarenessContext")
-	procSetProcessDPIAware = user32.NewProc("SetProcessDPIAware")
+	procSendInput        = user32.NewProc("SendInput")
+	procSystemParameters = user32.NewProc("SystemParametersInfoW")
+	procGetKeyState      = user32.NewProc("GetKeyState")
 )
 
 const (
@@ -75,49 +72,36 @@ const (
 	mouseKeysReplaceNumbers = 0x80
 )
 
+// injector performs what the Mac's keyboard and mouse do.
 type injector struct {
+	mu             sync.Mutex
 	savedMouseKeys *mouseKeys
-	blocked        bool
 }
 
-// makeDPIAware makes Windows report real pixels instead of scaled ones.
-func makeDPIAware() {
-	const perMonitorV2 = ^uintptr(3) // (DPI_AWARENESS_CONTEXT)-4
-	if procSetDpiAwarenessCtx.Find() == nil {
-		if r, _, _ := procSetDpiAwarenessCtx.Call(perMonitorV2); r != 0 {
-			return
-		}
-	}
-	procSetProcessDPIAware.Call()
-}
+var refused atomic.Bool // the last input, to say so only once
 
-func metric(i uintptr) int32 {
-	r, _, _ := procGetSystemMetrics.Call(i)
-	return int32(r)
-}
-
-// Screen is the size of the whole desktop across all monitors.
-func (*injector) Screen() (w, h int32) { return metric(78), metric(79) }
-
-func (j *injector) send(in *input) {
+func send(in *input) {
 	n, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(in)), unsafe.Sizeof(*in))
-	if blocked := n == 0; blocked != j.blocked {
-		j.blocked = blocked
-		if blocked {
-			log.Printf("Windows is refusing input (%v). This happens on the lock screen and in permission prompts.", err)
-		}
+	if blocked := n == 0; refused.Swap(blocked) != blocked && blocked {
+		log.Printf("Windows is refusing input (%v). This happens on the lock screen, in permission prompts and over programs that run as administrator.", err)
 	}
 }
 
-func (j *injector) mouse(flags, data uint32, x, y int32) {
-	j.send(&input{kind: inputMouse, mi: mouseInput{dx: x, dy: y, data: data, flags: flags}})
+func sendKey(k keybdInput) {
+	in := input{kind: inputKeyboard}
+	*(*keybdInput)(unsafe.Pointer(&in.mi)) = k
+	send(&in)
 }
 
-func (j *injector) Move(x, y int32) {
-	j.mouse(mouseMove|mouseAbsolute|mouseVirtualDesk, 0, x, y)
+func sendMouse(flags, data uint32, x, y int32) {
+	send(&input{kind: inputMouse, mi: mouseInput{dx: x, dy: y, data: data, flags: flags}})
 }
 
-func (j *injector) Button(b int32, down bool) {
+func (*injector) Move(x, y int32) {
+	sendMouse(mouseMove|mouseAbsolute|mouseVirtualDesk, 0, x, y)
+}
+
+func (*injector) Button(b int32, down bool) {
 	table := [...]struct{ down, up, data uint32 }{
 		{mouseLeftDown, mouseLeftUp, 0},
 		{mouseRightDown, mouseRightUp, 0},
@@ -137,22 +121,22 @@ func (j *injector) Button(b int32, down bool) {
 		}
 	}
 	if down {
-		j.mouse(e.down, e.data, 0, 0)
+		sendMouse(e.down, e.data, 0, 0)
 	} else {
-		j.mouse(e.up, e.data, 0, 0)
+		sendMouse(e.up, e.data, 0, 0)
 	}
 }
 
-func (j *injector) Wheel(dx, dy int32) {
+func (*injector) Wheel(dx, dy int32) {
 	if dy != 0 {
-		j.mouse(mouseWheel, uint32(dy), 0, 0)
+		sendMouse(mouseWheel, uint32(dy), 0, 0)
 	}
 	if dx != 0 {
-		j.mouse(mouseHWheel, uint32(dx), 0, 0)
+		sendMouse(mouseHWheel, uint32(dx), 0, 0)
 	}
 }
 
-func (j *injector) Key(scan int32, down bool) {
+func (*injector) Key(scan int32, down bool) {
 	k := keybdInput{scan: uint16(scan & 0xFF), flags: keyScanCode}
 	if scan&0xFF00 == 0xE000 {
 		k.flags |= keyExtended
@@ -160,14 +144,14 @@ func (j *injector) Key(scan int32, down bool) {
 	if !down {
 		k.flags |= keyUp
 	}
-	in := input{kind: inputKeyboard}
-	*(*keybdInput)(unsafe.Pointer(&in.mi)) = k
-	j.send(&in)
+	sendKey(k)
 }
 
 // Enter makes sure the pointer is visible. Windows hides it on a PC with no
 // mouse plugged in unless the Mouse Keys accessibility setting is on.
 func (j *injector) Enter() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	if metric(19) != 0 || j.savedMouseKeys != nil {
 		return
 	}
@@ -191,6 +175,8 @@ func (j *injector) Enter() {
 
 // Restore puts the Mouse Keys setting back.
 func (j *injector) Restore() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	if mk := j.savedMouseKeys; mk != nil {
 		procSystemParameters.Call(spiSetMouseKeys, uintptr(mk.size), uintptr(unsafe.Pointer(mk)), 0)
 		j.savedMouseKeys = nil

@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"runtime"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -13,7 +12,6 @@ import (
 )
 
 var (
-	kernel32            = syscall.NewLazyDLL("kernel32.dll")
 	procGlobalAlloc     = kernel32.NewProc("GlobalAlloc")
 	procGlobalFree      = kernel32.NewProc("GlobalFree")
 	procGlobalLock      = kernel32.NewProc("GlobalLock")
@@ -28,8 +26,6 @@ var (
 	procHasFormat       = user32.NewProc("IsClipboardFormatAvailable")
 	procClipSequence    = user32.NewProc("GetClipboardSequenceNumber")
 	procRegisterFormat  = user32.NewProc("RegisterClipboardFormatW")
-	procCreateWindowEx  = user32.NewProc("CreateWindowExW")
-	procDestroyWindow   = user32.NewProc("DestroyWindow")
 	errClipboardBusy    = errors.New("another program is using the clipboard")
 	errClipboardRefused = errors.New("Windows refused the data")
 )
@@ -52,8 +48,7 @@ func newClipboard() *clipboard {
 }
 
 func registerFormat(name string) uintptr {
-	p, _ := syscall.UTF16PtrFromString(name)
-	r, _, _ := procRegisterFormat.Call(uintptr(unsafe.Pointer(p)))
+	r, _, _ := procRegisterFormat.Call(uintptr(unsafe.Pointer(wide(name))))
 	return r
 }
 
@@ -156,9 +151,8 @@ func (cb *clipboard) Write(c link.Clip) error {
 	defer runtime.UnlockOSThread()
 	// SetClipboardData needs an owner window. It only has to exist while
 	// writing; destroying it right away means it never has to answer messages.
-	class, _ := syscall.UTF16PtrFromString("STATIC")
 	const messageOnly = ^uintptr(2) // HWND_MESSAGE, -3
-	owner, _, err := procCreateWindowEx.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, messageOnly, 0, 0, 0)
+	owner, _, err := procCreateWindowEx.Call(0, uintptr(unsafe.Pointer(wide("STATIC"))), 0, 0, 0, 0, 0, 0, messageOnly, 0, 0, 0)
 	if owner == 0 {
 		return err
 	}

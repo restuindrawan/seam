@@ -5,8 +5,8 @@
 enum { CLIP_TEXT = 1, CLIP_PNG = 2 }; // link.ClipKind
 
 // NSPasteboard crashes when two threads use it at once, so everything that
-// touches one goes through this queue, including the menu.
-dispatch_queue_t mac_clip_queue(void) {
+// touches one goes through this queue.
+static dispatch_queue_t mac_clip_queue(void) {
 	static dispatch_queue_t q;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{ q = dispatch_queue_create("seam clipboard", DISPATCH_QUEUE_SERIAL); });

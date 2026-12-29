@@ -1,36 +1,54 @@
-// Package link is the encrypted connection between the Mac and the PC.
+// Package link finds, pairs and connects the Mac and the PC.
 package link
 
 import "encoding/binary"
 
 // Version is bumped whenever the meaning of a message changes.
-const Version = 2
+const Version = 3
 
 type Type byte
 
 const (
-	Hello     Type = iota + 1 // A = protocol version
-	Ping                      // keep-alive, both directions
-	Screen                    // PC → Mac: A, B = desktop width, height in pixels
-	Enter                     // Mac → PC: pointer arrived
-	Leave                     // Mac → PC: pointer left; release everything held
-	Move                      // A, B = position, 0..65535 across the desktop
-	Button                    // A = button (see core.Button*), B = 1 down, 0 up
-	Wheel                     // A, B = horizontal, vertical; 120 = one notch
-	Key                       // A = PC scan code (0xE0xx = extended), B = 1 down, 0 up
-	clipStart                 // A = ClipKind, B = total bytes; replaces an unfinished one
-	clipChunk                 // A = bytes in the data frame that follows
+	Hello  Type = iota + 1 // A = protocol version
+	Ping                   // keep-alive
+	Set                    // A = Setting, B = value; the Mac decides, the PC may ask
+	Screen                 // A, B = desktop width, height
+
+	// From the computer whose keyboard and mouse are used to the other one.
+	Enter  // pointer arrived
+	Leave  // pointer left; release everything held
+	Move   // A, B = position, 0..65535 across the desktop
+	Button // A = button (see core.Button*), B = 1 down, 0 up
+	Wheel  // A, B = horizontal, vertical; 120 = one notch
+	Key    // A = PC scan code (0xE0xx = extended), B = 1 down, 0 up
+
+	clipStart // A = ClipKind, B = total bytes; replaces an unfinished one
+	clipChunk // A = bytes in the data frame that follows
+
+	pairInfo // A = bytes in the data frame that follows
+	pairYes
+	pairNo
 )
 
 // Msg is every message on the wire. A fixed size keeps framing trivial and
 // stops packet lengths from revealing what kind of input is being sent. Only
-// clipboard contents travel differently, as data frames after a clipChunk.
+// clipboard contents and names travel differently, as data frames after a
+// clipChunk or pairInfo.
 type Msg struct {
 	Type Type
 	A, B int32
 }
 
 const msgSize = 9
+
+type Setting int32
+
+const (
+	SetHost         Setting = iota + 1 // 0 = the Mac's keyboard and mouse, 1 = the PC's
+	SetPointerSpeed                    // percent
+	SetScrollSpeed                     // percent
+	SetClipboard                       // 1 = shared
+)
 
 type ClipKind int32
 

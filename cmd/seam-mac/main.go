@@ -1,204 +1,191 @@
-// Seam for Mac: shares this Mac's keyboard and mouse with the PC on its right.
+// Command seam-mac is the part of Seam for Mac that is written in Go. It is
+// built as a library; the Swift code in /app starts it and shows its state.
 package main
 
 /*
-#cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework ApplicationServices -framework Carbon
+#include <stdlib.h>
 #include "mac.h"
 */
 import "C"
 
 import (
-	"errors"
+	"encoding/json"
 	"fmt"
 	"log"
-	"net"
-	"runtime"
-	"sync"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
-	"seam/internal/clip"
 	"seam/internal/config"
 	"seam/internal/core"
+	"seam/internal/engine"
 	"seam/internal/link"
 )
 
-// AppKit only works on the main thread.
-func init() { runtime.LockOSThread() }
-
-var sw *core.Switcher
-
-type mac struct{}
-
-func (mac) Capture()              { C.mac_capture() }
-func (mac) Release(at core.Point) { C.mac_release(C.double(at.X), C.double(at.Y)) }
-
-//export goEvent
-func goEvent(e *C.seam_event) C.int {
-	var drop bool
-	down := e.down != 0
-	switch e.kind {
-	case C.KIND_MOVE:
-		drop = sw.Move(core.Point{X: float64(e.x), Y: float64(e.y)}, float64(e.dx), float64(e.dy))
-	case C.KIND_BUTTON:
-		drop = sw.Button(int(e.code), down)
-	case C.KIND_WHEEL:
-		drop = sw.Wheel(float64(e.dx), float64(e.dy), e.pixels != 0)
-	case C.KIND_KEY:
-		drop = sw.Key(int(e.code), down, uint64(e.flags))
-	case C.KIND_MODIFIER:
-		drop = sw.Modifier(int(e.code), uint64(e.flags))
-	}
-	if drop {
-		return 1
-	}
-	return 0
-}
-
-func main() {
-	cfg, err := config.Load(config.Config{
-		PointerSpeed: 1, ScrollSpeed: 1, Command: "ctrl", Option: "alt", Control: "win",
-		ShareClipboard: true,
-	})
-	if err != nil {
-		log.Fatalf("reading settings: %v", err)
-	}
-	if cfg.Code == "" {
-		cfg.Code = link.NewCode()
-		if err := config.Save(cfg); err != nil {
-			log.Fatalf("saving settings: %v", err)
-		}
-	}
-	if cfg.Code, err = link.ParseCode(cfg.Code); err != nil {
-		log.Fatalf("settings: %v", err)
-	}
-	sw, err = core.New(mac{}, core.Options{
-		PointerSpeed: cfg.PointerSpeed, ScrollSpeed: cfg.ScrollSpeed,
-		Command: cfg.Command, Option: cfg.Option, Control: cfg.Control,
-	})
-	if err != nil {
-		log.Fatalf("settings: %v", err)
-	}
-	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.Port))
-	if err != nil {
-		log.Fatalf("Seam may already be running: %v", err)
-	}
-	log.Printf("pairing code %s, port %d", cfg.Code, cfg.Port)
-
-	if cfg.ShareClipboard {
-		cb = clip.NewSyncer(pasteboard{})
-		go cb.Run()
-	}
-	go serve(ln, cfg.Code)
-	go func() { log.Printf("automatic discovery stopped: %v", link.Announce(cfg.Port)) }()
-	go watch()
-	C.mac_run_app(C.CString(cfg.Code))
-}
+func main() {} // never runs in a library
 
 var (
-	pcMu sync.Mutex
-	pc   *link.Conn
-	cb   *clip.Syncer // nil when clipboard sharing is off
+	eng     *engine.Engine
+	me      *mac
+	tapping atomic.Bool
+	secure  atomic.Bool
 )
 
-func serve(ln net.Listener, code string) {
-	for {
-		nc, err := ln.Accept()
-		if err != nil {
-			log.Printf("accept: %v", err)
-			time.Sleep(time.Second)
-			continue
+// SeamStart begins listening. changed is called, from any thread, whenever
+// SeamStateJSON would return something new. It returns an error message to free, or
+// NULL.
+//
+//export SeamStart
+func SeamStart(changed C.seam_changed) *C.char {
+	if home, err := os.UserHomeDir(); err == nil {
+		if f, err := os.Create(filepath.Join(home, "Library", "Logs", "Seam.log")); err == nil {
+			log.SetOutput(f)
 		}
-		go serveOne(nc, code)
 	}
-}
-
-// serveOne runs one PC connection. A newer PC replaces the current one, which
-// is what should happen when a PC reconnects before the old link timed out.
-func serveOne(nc net.Conn, code string) {
-	c, err := link.Accept(nc, code)
+	cfg, err := config.Load()
 	if err != nil {
-		if errors.Is(err, link.ErrBadCode) {
-			log.Printf("%s tried a wrong pairing code", nc.RemoteAddr())
-		}
-		return
+		return C.CString(fmt.Sprintf("Seam could not read its settings: %v", err))
 	}
-	pcMu.Lock()
-	if pc != nil {
-		pc.Close()
+	me = newMac()
+	me.setModifiers(cfg.Command, cfg.Option, cfg.Control)
+	eng = engine.New(config.Mac, cfg, me, pasteboard{}, func() { C.seam_call(changed) })
+	eng.Switcher().SetKeys(me.keys.Load().ToPC)
+	if err := eng.Start(); err != nil {
+		return C.CString(fmt.Sprintf("Seam may already be running. (%v)", err))
 	}
-	pc = c
-	sw.Attach(c.Send)
-	c.OnClip = cb.Receive
-	cb.Attach(c.SendClip)
-	pcMu.Unlock()
-	log.Printf("PC connected from %s", c.RemoteAddr())
+	go watch(func() { C.seam_call(changed) })
+	return nil
+}
 
-	for {
-		m, err := c.Receive()
-		if err != nil {
-			break
+// watch notices what macOS does not announce: permission being granted, a
+// password field taking the keyboard, displays and devices coming and going.
+func watch(changed func()) {
+	blocked := false
+	for i := 0; ; i++ {
+		again := false
+		if ok := C.mac_trusted(0) != 0; ok != tapping.Load() {
+			if ok && C.mac_start_tap() == 0 {
+				ok = false
+			}
+			again = tapping.Swap(ok) != ok
 		}
-		pcMu.Lock()
-		if pc == c && m.Type == link.Screen {
-			sw.SetPCScreen(m.A, m.B)
+		if s := C.mac_secure_input() != 0 && eng.Switcher().Away(); secure.Swap(s) != s {
+			again = true
 		}
-		pcMu.Unlock()
-	}
-
-	pcMu.Lock()
-	defer pcMu.Unlock()
-	if pc == c {
-		pc = nil
-		sw.Detach()
-		cb.Detach()
-		log.Print("PC disconnected")
+		if b := clipBlocked.Load(); b != blocked {
+			blocked, again = b, true
+		}
+		if i%4 == 0 && me.refresh() {
+			again = true
+		}
+		if again {
+			changed()
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 }
 
-// watch starts input capture once macOS allows it and keeps the menu current.
-func watch() {
-	tapping := false
-	C.mac_trusted(1)
-	for ; ; time.Sleep(250 * time.Millisecond) {
-		if !tapping && C.mac_trusted(0) != 0 {
-			tapping = C.mac_start_tap() != 0
-		}
-		sw.SetDisplays(displays())
+type state struct {
+	engine.State
+	Permission  bool `json:"permission"`  // may use the keyboard and mouse
+	SecureInput bool `json:"secureInput"` // a password field keeps the keyboard here
+	ClipBlocked bool `json:"clipBlocked"` // may not read the clipboard
+}
 
-		text, symbol := "Waiting for the PC", "rectangle.split.2x1"
-		connected, onPC := sw.State()
-		switch {
-		case !tapping:
-			text, symbol = "Needs Accessibility permission", "exclamationmark.triangle"
-		case onPC && C.mac_secure_input() != 0:
-			// macOS hides typing from every app while a password field is
-			// active, so keys would land on the Mac instead of the PC.
-			text, symbol = "A Mac password field is keeping the keyboard", "exclamationmark.triangle"
-		case onPC:
-			text, symbol = "Controlling the PC", "rectangle.righthalf.filled"
-		case connected:
-			text, symbol = "PC connected", "rectangle.lefthalf.filled"
+// SeamStateJSON returns the current state as JSON, to free.
+//
+//export SeamStateJSON
+func SeamStateJSON() *C.char {
+	b, err := json.Marshal(state{eng.State(), tapping.Load(), secure.Load(), clipBlocked.Load()})
+	if err != nil {
+		log.Printf("state: %v", err)
+	}
+	return C.CString(string(b))
+}
+
+// SeamSet changes one thing. Unknown keys are ignored.
+//
+//export SeamSet
+func SeamSet(ckey, cvalue *C.char) {
+	key, value := C.GoString(ckey), C.GoString(cvalue)
+	on := value == "true"
+	number := func(f func(float64)) {
+		if v, err := strconv.ParseFloat(value, 64); err == nil {
+			f(v)
 		}
-		setStatus(text, symbol)
-		C.mac_set_clip_blocked(C.int(flag(clipBlocked.Load())))
+	}
+	switch key {
+	case "host":
+		eng.SetHost(config.Host(value))
+	case "pointerSpeed":
+		number(eng.SetPointerSpeed)
+	case "scrollSpeed":
+		number(eng.SetScrollSpeed)
+	case "clipboard":
+		eng.SetClipboard(on)
+	case "shareDevice":
+		eng.SetDevice(value, true)
+	case "keepDevice":
+		eng.SetDevice(value, false)
+	case "modifiers": // command, option, control
+		if m := strings.Split(value, ","); len(m) == 3 {
+			if _, err := core.NewKeymap(m[0], m[1], m[2]); err == nil {
+				eng.SetModifiers(m[0], m[1], m[2])
+				me.setModifiers(m[0], m[1], m[2])
+				eng.Switcher().SetKeys(me.keys.Load().ToPC)
+			}
+		}
+	case "accept":
+		eng.Answer(value, true)
+	case "decline":
+		eng.Answer(value, false)
+	case "open":
+		eng.SetOpen(on)
+	case "forget":
+		var id link.ID
+		if id.UnmarshalText([]byte(value)) == nil {
+			eng.Forget(id)
+		}
+	case "askPermission":
+		C.mac_trusted(1)
 	}
 }
 
-func flag(b bool) int {
-	if b {
-		return 1
+// goEvent handles one input event and reports whether the Mac should drop it.
+//
+//export goEvent
+func goEvent(e *C.seam_event) C.int {
+	sw := eng.Switcher()
+	down := e.down != 0
+	code, flags := int(e.code), uint64(e.flags)
+	shared := eng.Shared(me.deviceOf(uint64(e.sender)))
+	var drop bool
+	switch e.kind {
+	case C.KIND_MOVE:
+		at := core.Point{X: float64(e.x), Y: float64(e.y)}
+		drop = sw.Move(at, at, float64(e.dx), float64(e.dy), shared)
+	case C.KIND_BUTTON:
+		drop = sw.Button(code, down, shared)
+	case C.KIND_WHEEL:
+		// One Windows notch is 120 units, 3 lines, and about 100 pixels in
+		// browsers. Windows counts rightwards, macOS leftwards.
+		unit := 40.0
+		if e.pixels != 0 {
+			unit = 1.2
+		}
+		drop = sw.Wheel(-float64(e.dx)*unit, float64(e.dy)*unit, shared)
+	case C.KIND_KEY:
+		drop = down && sw.Switch(core.MacDirection(code, flags)) || sw.Key(code, down, shared)
+	case C.KIND_MODIFIER:
+		if core.IsCapsLock(code) { // macOS reports one change per press
+			drop = sw.Key(code, true, shared)
+			sw.Key(code, false, shared)
+		} else if held, known := core.MacModifier(code, flags); known {
+			drop = sw.Modifier(code, held, shared)
+		}
 	}
-	return 0
-}
-
-func displays() []core.Rect {
-	var b [16 * 4]C.double
-	n := int(C.mac_displays(&b[0], 16))
-	out := make([]core.Rect, n)
-	for i := range out {
-		r := b[i*4:]
-		out[i] = core.Rect{X: float64(r[0]), Y: float64(r[1]), W: float64(r[2]), H: float64(r[3])}
-	}
-	return out
+	return C.int(flag(drop))
 }

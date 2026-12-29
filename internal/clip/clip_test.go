@@ -237,6 +237,15 @@ func TestSync(t *testing.T) {
 	time.Sleep(2 * pollEvery)
 	a.Attach(b.Receive)
 	eventually(t, "sent on reconnecting", func() bool { return pc.text() == "while disconnected" })
+
+	a.SetSharing(false)
+	mac.copy("secret")
+	time.Sleep(3 * pollEvery)
+	a.SetSharing(true)
+	time.Sleep(3 * pollEvery)
+	if pc.text() == "secret" {
+		t.Fatal("sent something copied while sharing was off")
+	}
 }
 
 func TestSwitchedOff(t *testing.T) {

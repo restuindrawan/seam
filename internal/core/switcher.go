@@ -1,8 +1,9 @@
 // Package core decides which computer has the pointer and what each input
 // event becomes. It knows nothing about macOS or Windows APIs.
 //
-// Layout: the Mac is on the left and the PC on the right, so pushing past the
-// Mac's right edge enters the PC and pushing past the PC's left edge returns.
+// The Mac is on the left and the PC on the right. Whichever computer's keyboard
+// and mouse are in use is "here" and runs a Switcher; the other one is "there".
+// Pushing the pointer past the edge between them moves it across.
 package core
 
 import (
@@ -28,51 +29,101 @@ func (r Rect) contains(p Point) bool {
 	return p.X >= r.X && p.X < r.X+r.W && p.Y >= r.Y && p.Y < r.Y+r.H
 }
 
-// Host controls the Mac's own pointer.
+// Bounds is the smallest rectangle around all displays.
+func Bounds(displays []Rect) Rect {
+	if len(displays) == 0 {
+		return Rect{}
+	}
+	b := displays[0]
+	for _, d := range displays[1:] {
+		right, bottom := max(b.X+b.W, d.X+d.W), max(b.Y+b.H, d.Y+d.H)
+		b.X, b.Y = min(b.X, d.X), min(b.Y, d.Y)
+		b.W, b.H = right-b.X, bottom-b.Y
+	}
+	return b
+}
+
+// Host controls this computer's own pointer. The calls come from inside input
+// handling, so they must return at once and not call back.
 type Host interface {
 	Capture()         // freeze and hide it
 	Release(at Point) // move it here, show it and let it go
 }
 
-type Options struct {
-	PointerSpeed, ScrollSpeed float64
-	Command, Option, Control  string
-}
+// Edge is the side of this computer where the other one begins.
+type Edge int
 
-// Switcher is safe for concurrent use. Input methods report whether the Mac
-// should drop the event because it belongs to the PC.
+const (
+	Right Edge = iota // this is the Mac
+	Left              // this is the PC
+)
+
+// strayLimit is how far a mouse that belongs to this computer has to move
+// before it takes the pointer back. It ignores a nudged desk.
+const strayLimit = 20
+
+// Switcher is safe for concurrent use. Input methods report whether this
+// computer should drop the event because it belongs to the other one. shared
+// says whether the event came from a device that may control both.
 type Switcher struct {
-	host   Host
-	opt    Options
-	keymap map[int]int32
+	host     Host
+	edge     Edge
+	onChange func()
 
-	mu       sync.Mutex
-	displays []Rect
-	send     func(link.Msg) // nil while no PC is connected
-	pcW, pcH float64
-
-	onPC bool
-	pos  Point // pointer on the PC, in PC pixels
-	exit Rect  // the Mac display the pointer left from
-
-	macButtons, pcButtons map[int]bool
-	// Keys are released where they were pressed, even if the pointer has
-	// crossed since; otherwise one side is left with a stuck key.
-	macKeys, pcKeys map[int]bool
-
-	wheelX, wheelY float64 // fractions not sent yet
+	mu           sync.Mutex
+	hosting      bool
+	pointerSpeed float64
+	scrollSpeed  float64
+	wire         func(code int) (int32, bool)
+	displays     []Rect
+	send         func(link.Msg) // nil while not connected
+	thereW       float64
+	thereH       float64
+	away         bool    // the pointer is there
+	pos          Point   // where, in that computer's pixels
+	exit         Rect    // the display it left from here
+	stray        float64 // movement of an unshared mouse while away
+	hereButtons  map[int]bool
+	thereButtons map[int]bool
+	hereKeys     map[int]bool // keys are released where they were pressed,
+	thereKeys    map[int]bool // or one side is left with a stuck key
+	wheelX       float64      // fractions not sent yet
+	wheelY       float64
 }
 
-func New(host Host, opt Options) (*Switcher, error) {
-	km, err := buildKeymap(opt.Command, opt.Option, opt.Control)
-	if err != nil {
-		return nil, err
-	}
+// New makes a Switcher that is not hosting yet. onChange is called, possibly
+// often and from any goroutine, when State may have changed; it must not block.
+func New(host Host, edge Edge, onChange func()) *Switcher {
 	return &Switcher{
-		host: host, opt: opt, keymap: km,
-		macButtons: map[int]bool{}, pcButtons: map[int]bool{},
-		macKeys: map[int]bool{}, pcKeys: map[int]bool{},
-	}, nil
+		host: host, edge: edge, onChange: onChange, pointerSpeed: 1, scrollSpeed: 1,
+		wire:        func(code int) (int32, bool) { return int32(code), true },
+		hereButtons: map[int]bool{}, thereButtons: map[int]bool{},
+		hereKeys: map[int]bool{}, thereKeys: map[int]bool{},
+	}
+}
+
+// SetHosting says whether this computer's keyboard and mouse are the ones used.
+func (s *Switcher) SetHosting(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !on {
+		s.leave()
+	}
+	s.hosting = on
+}
+
+func (s *Switcher) SetSpeed(pointer, scroll float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pointerSpeed, s.scrollSpeed = pointer, scroll
+}
+
+// SetKeys sets the translation from this computer's key codes to scan codes.
+func (s *Switcher) SetKeys(wire func(code int) (int32, bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leave() // a key must be released with the code it was pressed with
+	s.wire = wire
 }
 
 func (s *Switcher) SetDisplays(d []Rect) {
@@ -81,15 +132,16 @@ func (s *Switcher) SetDisplays(d []Rect) {
 	s.displays = d
 }
 
-// Attach connects a PC. It becomes reachable once its screen size is known.
+// Attach connects the other computer. The pointer can go there once its screen
+// size is known.
 func (s *Switcher) Attach(send func(link.Msg)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.leave()
-	s.send, s.pcW, s.pcH = send, 0, 0
+	s.send, s.thereW, s.thereH = send, 0, 0
 }
 
-// Detach drops the PC and brings the pointer home if it was over there.
+// Detach drops the other computer and brings the pointer home.
 func (s *Switcher) Detach() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -97,42 +149,63 @@ func (s *Switcher) Detach() {
 	s.send = nil
 }
 
-func (s *Switcher) SetPCScreen(w, h int32) {
+// Reset brings the pointer home and forgets what is held down. It is for
+// moments when the system stops reporting input, such as a locked screen.
+func (s *Switcher) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leave()
+	clear(s.hereButtons)
+	clear(s.hereKeys)
+	clear(s.thereKeys)
+}
+
+func (s *Switcher) SetThereScreen(w, h int32) {
 	if w < 1 || h < 1 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pcW, s.pcH = float64(w), float64(h)
+	s.thereW, s.thereH = float64(w), float64(h)
 	s.pos = s.clamp(s.pos)
 }
 
-// State reports whether a PC is connected and whether it has the pointer.
-func (s *Switcher) State() (connected, onPC bool) {
+// Away reports whether the other computer has the pointer.
+func (s *Switcher) Away() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ready(), s.onPC
+	return s.away
 }
 
-func (s *Switcher) ready() bool { return s.send != nil && s.pcW > 0 }
+func (s *Switcher) ready() bool { return s.hosting && s.send != nil && s.thereW > 0 }
 
-// Move handles pointer motion: at is where the Mac has the pointer, dx and dy
-// how far the mouse moved.
-func (s *Switcher) Move(at Point, dx, dy float64) bool {
+// Move handles pointer motion. from is where the pointer was and at where it is
+// going, which may be outside every display; dx and dy are the distance.
+func (s *Switcher) Move(from, at Point, dx, dy float64, shared bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.onPC {
-		if dx <= 0 || !s.ready() || len(s.macButtons) > 0 {
+	if !s.away {
+		if !shared || !s.ready() || len(s.hereButtons) > 0 || (s.edge == Right && dx <= 0) || (s.edge == Left && dx >= 0) {
 			return false
 		}
-		d, ok := s.atRightEdge(at)
+		d, ok := s.atEdge(s.settle(from, at))
 		if ok {
-			s.enter(d, at.Y)
+			s.enter(d, min(max(at.Y, d.Y), d.Y+d.H-1))
 		}
 		return ok
 	}
-	next := Point{s.pos.X + dx*s.opt.PointerSpeed, s.pos.Y + dy*s.opt.PointerSpeed}
-	if next.X < 0 && len(s.pcButtons) == 0 {
+	if !shared {
+		if s.stray += math.Abs(dx) + math.Abs(dy); s.stray > strayLimit {
+			s.leave()
+		}
+		return true
+	}
+	next := Point{s.pos.X + dx*s.pointerSpeed, s.pos.Y + dy*s.pointerSpeed}
+	back := next.X < 0
+	if s.edge == Left {
+		back = next.X > s.thereW-1
+	}
+	if back && len(s.thereButtons) == 0 {
 		s.leave()
 		return true
 	}
@@ -141,14 +214,40 @@ func (s *Switcher) Move(at Point, dx, dy float64) bool {
 	return true
 }
 
-func (s *Switcher) atRightEdge(p Point) (Rect, bool) {
+// settle turns a position outside every display into the nearest one on the
+// display the pointer is on now.
+func (s *Switcher) settle(from, at Point) Point {
+	var on Rect
 	for _, d := range s.displays {
-		if !d.contains(p) || p.X < d.X+d.W-1 {
+		if d.contains(at) {
+			return at
+		}
+		if d.contains(from) {
+			on = d
+		}
+	}
+	return Point{max(on.X, min(at.X, on.X+on.W-1)), max(on.Y, min(at.Y, on.Y+on.H-1))}
+}
+
+// atEdge returns the display whose outer edge towards the other computer p is
+// on. Where another display of this computer continues, there is no such edge.
+func (s *Switcher) atEdge(p Point) (Rect, bool) {
+	for _, d := range s.displays {
+		if !d.contains(p) {
+			continue
+		}
+		beyond := Point{d.X - 1, p.Y}
+		if s.edge == Right {
+			beyond.X = d.X + d.W + 1
+			if p.X < d.X+d.W-1 {
+				continue
+			}
+		} else if p.X >= d.X+1 {
 			continue
 		}
 		for _, o := range s.displays {
-			if o.contains(Point{d.X + d.W + 1, p.Y}) {
-				return Rect{}, false // another Mac display continues here
+			if o.contains(beyond) {
+				return Rect{}, false
 			}
 		}
 		return d, true
@@ -157,67 +256,78 @@ func (s *Switcher) atRightEdge(p Point) (Rect, bool) {
 }
 
 func (s *Switcher) enter(from Rect, y float64) {
-	s.onPC, s.exit = true, from
+	s.away, s.exit, s.stray = true, from, 0
 	s.wheelX, s.wheelY = 0, 0
-	s.pos = s.clamp(Point{0, (y - from.Y) / from.H * s.pcH})
+	s.pos = Point{0, (y - from.Y) / from.H * s.thereH}
+	if s.edge == Left {
+		s.pos.X = s.thereW - 1
+	}
+	s.pos = s.clamp(s.pos)
 	s.host.Capture()
 	s.send(link.Msg{Type: link.Enter})
 	s.sendPos()
+	s.onChange()
 }
 
 func (s *Switcher) leave() {
-	if !s.onPC {
+	if !s.away {
 		return
 	}
-	s.onPC = false
-	clear(s.pcButtons)
+	s.away = false
+	clear(s.thereButtons)
 	s.send(link.Msg{Type: link.Leave})
-	s.host.Release(Point{s.exit.X + s.exit.W - 2, s.exit.Y + s.pos.Y/s.pcH*s.exit.H})
+	at := Point{s.exit.X + s.exit.W - 2, s.exit.Y + s.pos.Y/s.thereH*s.exit.H}
+	if s.edge == Left {
+		at.X = s.exit.X + 1
+	}
+	s.host.Release(at)
+	s.onChange()
 }
 
 func (s *Switcher) clamp(p Point) Point {
-	return Point{max(0, min(p.X, s.pcW-1)), max(0, min(p.Y, s.pcH-1))}
+	return Point{max(0, min(p.X, s.thereW-1)), max(0, min(p.Y, s.thereH-1))}
 }
 
-// sendPos aims at the middle of the pixel so that rounding in Windows, which
-// takes positions as fractions of 65536, lands on exactly that pixel.
+// sendPos aims at the middle of the pixel so that rounding on the other side,
+// which gets positions as fractions of 65536, lands on exactly that pixel.
 func (s *Switcher) sendPos() {
 	f := func(v, size float64) int32 { return int32((math.Floor(v) + 0.5) * 65536 / size) }
-	s.send(link.Msg{Type: link.Move, A: f(s.pos.X, s.pcW), B: f(s.pos.Y, s.pcH)})
+	s.send(link.Msg{Type: link.Move, A: f(s.pos.X, s.thereW), B: f(s.pos.Y, s.thereH)})
 }
 
-func (s *Switcher) Button(b int, down bool) bool {
+func (s *Switcher) Button(b int, down, shared bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.onPC || (!down && s.macButtons[b]) {
-		set(s.macButtons, b, down)
+	if s.away && !shared {
+		if down {
+			s.leave()
+		}
+		return true
+	}
+	if !s.away || (!down && s.hereButtons[b]) {
+		set(s.hereButtons, b, down)
 		return false
 	}
 	if b > ButtonForward {
 		return true
 	}
-	if down || s.pcButtons[b] {
+	if down || s.thereButtons[b] {
 		s.send(link.Msg{Type: link.Button, A: int32(b), B: flag(down)})
 	}
-	set(s.pcButtons, b, down)
+	set(s.thereButtons, b, down)
 	return true
 }
 
-// Wheel takes Mac scroll distances: pixels from a trackpad or Magic Mouse,
-// lines from a wheel with notches.
-func (s *Switcher) Wheel(dx, dy float64, pixels bool) bool {
+// Wheel takes a scroll distance in Windows units: 120 is one notch, positive is
+// right and up.
+func (s *Switcher) Wheel(dx, dy float64, shared bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.onPC {
-		return false
+	if !s.away || !shared {
+		return s.away
 	}
-	// One Windows notch is 120 units, 3 lines, and about 100 pixels in browsers.
-	unit := 40.0
-	if pixels {
-		unit = 1.2
-	}
-	s.wheelX -= dx * unit * s.opt.ScrollSpeed // Windows counts rightwards
-	s.wheelY += dy * unit * s.opt.ScrollSpeed
+	s.wheelX += dx * s.scrollSpeed
+	s.wheelY += dy * s.scrollSpeed
 	x, y := math.Trunc(s.wheelX), math.Trunc(s.wheelY)
 	s.wheelX -= x
 	s.wheelY -= y
@@ -227,70 +337,66 @@ func (s *Switcher) Wheel(dx, dy float64, pixels bool) bool {
 	return true
 }
 
-// Key handles ordinary keys, including the repeats of a key held down.
-func (s *Switcher) Key(code int, down bool, flags uint64) bool {
+// Switch handles the keyboard shortcut and reports whether it was one.
+func (s *Switcher) Switch(to Direction) bool {
+	if to == Nowhere {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	// ⌃⌥⌘→ and ⌃⌥⌘← switch without touching the edge.
-	if down && flags&hotkeyFlags == hotkeyFlags && (code == keyArrowLeft || code == keyArrowRight) {
-		if code == keyArrowLeft {
-			s.leave()
-		} else if !s.onPC && s.ready() && len(s.displays) > 0 {
-			d := s.displays[0]
-			s.enter(d, d.Y+d.H/2)
+	if (to == ToMac) == (s.edge == Right) {
+		s.leave()
+	} else if !s.away && s.ready() {
+		for _, d := range s.displays {
+			x := d.X
+			if s.edge == Right {
+				x = d.X + d.W - 1
+			}
+			if d, ok := s.atEdge(Point{x, d.Y + d.H/2}); ok {
+				s.enter(d, d.Y+d.H/2)
+				break
+			}
 		}
-		return true
 	}
+	return true
+}
 
-	if !s.onPC {
-		if s.pcKeys[code] { // pressed on the PC, still held after returning
-			set(s.pcKeys, code, down)
+// Key handles a key press, release or repeat.
+func (s *Switcher) Key(code int, down, shared bool) bool {
+	return s.key(code, down, shared, false)
+}
+
+// Modifier handles Shift and the like on a Mac. The Mac always gets to see
+// their release: it does no harm, and missing one would.
+func (s *Switcher) Modifier(code int, down, shared bool) bool {
+	return s.key(code, down, shared, true)
+}
+
+func (s *Switcher) key(code int, down, shared, modifier bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !shared {
+		return false // that keyboard types here, wherever the pointer is
+	}
+	if !s.away {
+		if s.thereKeys[code] && !modifier { // pressed there, still held after returning
+			set(s.thereKeys, code, down)
 			return true
 		}
-		set(s.macKeys, code, down)
+		delete(s.thereKeys, code)
+		set(s.hereKeys, code, down)
 		return false
 	}
-	if s.macKeys[code] { // pressed on the Mac: let go there, but stop repeating
-		set(s.macKeys, code, down)
+	if s.hereKeys[code] { // pressed here: let go here, but stop repeating
+		set(s.hereKeys, code, down)
 		return down
 	}
-	s.pcKey(code, down)
+	scan, ok := s.wire(code)
+	if ok && (down || s.thereKeys[code]) {
+		set(s.thereKeys, code, down)
+		s.send(link.Msg{Type: link.Key, A: scan, B: flag(down)})
+	}
 	return true
-}
-
-// Modifier handles Shift, Control, Option, Command and Caps Lock changes.
-func (s *Switcher) Modifier(code int, flags uint64) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if code == keyCapsLock { // macOS reports one change per press
-		if s.onPC {
-			s.pcKey(code, true)
-			s.pcKey(code, false)
-		}
-		return s.onPC
-	}
-	bit, known := modifierBit[code]
-	if !known {
-		return false // fn / globe
-	}
-	down := flags&bit != 0
-	if !s.onPC || (!down && s.macKeys[code]) {
-		delete(s.pcKeys, code)
-		set(s.macKeys, code, down)
-		return false
-	}
-	s.pcKey(code, down)
-	return true
-}
-
-func (s *Switcher) pcKey(code int, down bool) {
-	scan, ok := s.keymap[code]
-	if !ok || (!down && !s.pcKeys[code]) {
-		return
-	}
-	set(s.pcKeys, code, down)
-	s.send(link.Msg{Type: link.Key, A: scan, B: flag(down)})
 }
 
 func set(m map[int]bool, k int, on bool) {

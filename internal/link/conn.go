@@ -3,13 +3,8 @@ package link
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ecdh"
-	"crypto/hkdf"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -17,9 +12,7 @@ import (
 )
 
 const (
-	magic         = "SEAM1"
-	handshakeTime = 5 * time.Second
-	pingEvery     = time.Second
+	pingEvery = time.Second
 	// How long the other side may be silent before it counts as gone. While the
 	// pointer is on the PC this is also how long a dead link can hold it there.
 	silenceLimit = 4 * time.Second
@@ -30,9 +23,6 @@ const (
 	chunkSize  = 16 << 10
 	sendBuffer = 64 << 10
 )
-
-// ErrBadCode means the two machines have different pairing codes.
-var ErrBadCode = errors.New("pairing code does not match")
 
 // Conn is an authenticated, encrypted connection. Send never blocks.
 type Conn struct {
@@ -53,82 +43,6 @@ type Conn struct {
 	wake   chan struct{}
 	done   chan struct{}
 	closed bool
-}
-
-// Accept runs the Mac's half of the handshake.
-func Accept(nc net.Conn, code string) (*Conn, error) { return handshake(nc, code, true) }
-
-// Connect runs the PC's half of the handshake.
-func Connect(nc net.Conn, code string) (*Conn, error) { return handshake(nc, code, false) }
-
-// Both sides swap one-time X25519 keys and mix the pairing code into the
-// derived keys. A wrong code yields different keys, so the first message fails
-// to decrypt. Recorded traffic stays unreadable even if the code leaks later.
-func handshake(nc net.Conn, code string, server bool) (c *Conn, err error) {
-	defer func() {
-		if err != nil {
-			nc.Close()
-		}
-	}()
-	if tc, ok := nc.(*net.TCPConn); ok {
-		tc.SetNoDelay(true)
-		tc.SetWriteBuffer(sendBuffer)
-	}
-	nc.SetDeadline(time.Now().Add(handshakeTime))
-
-	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	mine := priv.PublicKey().Bytes()
-	if _, err = nc.Write(append([]byte(magic), mine...)); err != nil {
-		return nil, err
-	}
-	buf := make([]byte, len(magic)+32)
-	if _, err = io.ReadFull(nc, buf); err != nil {
-		return nil, err
-	}
-	if string(buf[:len(magic)]) != magic {
-		return nil, errors.New("the other side is not running Seam")
-	}
-	theirs := buf[len(magic):]
-	pub, err := ecdh.X25519().NewPublicKey(theirs)
-	if err != nil {
-		return nil, err
-	}
-	shared, err := priv.ECDH(pub)
-	if err != nil {
-		return nil, err
-	}
-
-	macPub, pcPub := mine, theirs
-	if !server {
-		macPub, pcPub = theirs, mine
-	}
-	salt := sha256.Sum256(append(append([]byte{}, macPub...), pcPub...))
-	keys, err := hkdf.Key(sha256.New, append(shared, code...), salt[:], "seam v1", 64)
-	if err != nil {
-		return nil, err
-	}
-	toPC, toMac := aead(keys[:32]), aead(keys[32:])
-
-	c = &Conn{nc: nc, in: toMac, out: toPC, wake: make(chan struct{}, 1), done: make(chan struct{})}
-	if !server {
-		c.in, c.out = toPC, toMac
-	}
-	if err = c.write(Msg{Type: Hello, A: Version}); err != nil {
-		return nil, err
-	}
-	hello, err := c.read()
-	if err != nil {
-		return nil, err
-	}
-	if hello.Type != Hello || hello.A != Version {
-		return nil, fmt.Errorf("version mismatch: this side speaks %d, the other %d; update both", Version, hello.A)
-	}
-	nc.SetDeadline(time.Time{})
-	go c.writeLoop()
-	return c, nil
 }
 
 func aead(key []byte) cipher.AEAD {
@@ -173,7 +87,7 @@ func (c *Conn) readFrame(size int) ([]byte, error) {
 	}
 	plain, err := c.in.Open(buf[:0], nonce(c.inN), buf, nil)
 	if err != nil {
-		return nil, ErrBadCode
+		return nil, errBadKey
 	}
 	c.inN++
 	return plain, nil

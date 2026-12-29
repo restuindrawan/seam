@@ -3,12 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key><string>local.seam</string>
+	<key>CFBundleIconFile</key><string>Seam</string>
 	<key>CFBundleName</key><string>Seam</string>
 	<key>CFBundleExecutable</key><string>Seam</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>0.1.0</string>
-	<key>CFBundleVersion</key><string>1</string>
-	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Seam uses your local network so the PC can find this Mac and receive its keyboard and mouse input.</string>
