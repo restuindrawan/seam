@@ -70,7 +70,13 @@ func watch(changed func()) {
 			if ok && C.mac_start_tap() == 0 {
 				ok = false
 			}
+			if !ok {
+				eng.Switcher().Reset() // nothing reaches the PC any more
+			}
 			again = tapping.Swap(ok) != ok
+		}
+		if tapping.Load() {
+			C.mac_check()
 		}
 		if s := C.mac_secure_input() != 0 && eng.Switcher().Away(); secure.Swap(s) != s {
 			again = true
@@ -152,6 +158,25 @@ func SeamSet(ckey, cvalue *C.char) {
 	case "askPermission":
 		C.mac_trusted(1)
 	}
+}
+
+var saidLoose atomic.Int64 // when, to say it once and not for every movement
+
+// goLoose notes that the Mac's pointer was moving along with the PC's.
+//
+//export goLoose
+func goLoose() {
+	if t := time.Now().Unix(); t-saidLoose.Swap(t) > 10 {
+		log.Print("macOS let go of the pointer while it was on the PC; holding it again")
+	}
+}
+
+// goMissed runs when macOS has kept input from Seam for a moment.
+//
+//export goMissed
+func goMissed() {
+	log.Print("macOS stopped reporting input for a moment")
+	eng.Switcher().LetGo()
 }
 
 // goEvent handles one input event and reports whether the Mac should drop it.

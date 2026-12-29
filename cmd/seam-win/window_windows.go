@@ -29,6 +29,7 @@ const (
 	wmDestroy    = 0x0002
 	wmEndSession = 0x0016
 	wmSetCursor  = 0x0020
+	wmDisplay    = 0x007E
 	wmInput      = 0x00FF
 	wmUser       = 0x0400
 	wmApp        = 0x8000

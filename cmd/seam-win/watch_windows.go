@@ -127,6 +127,10 @@ func watchMessage(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		// Start menu. This key code is not assigned to anything.
 		sendKey(keybdInput{vk: 0xE8})
 		sendKey(keybdInput{vk: 0xE8, flags: keyUp})
+	case wmDisplay: // the screens changed, and with them where the middle is
+		if w.trapped {
+			w.trap()
+		}
 	case wmSetCursor:
 		procSetCursor.Call(0)
 		return 1

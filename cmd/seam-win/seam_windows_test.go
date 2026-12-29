@@ -155,10 +155,26 @@ func TestHost(t *testing.T) {
 		at          point
 	}
 	info.size = uint32(unsafe.Sizeof(info))
-	user32.NewProc("GetCursorInfo").Call(uintptr(unsafe.Pointer(&info)))
-	if info.cursor != 0 {
+	hidden := func() bool {
+		user32.NewProc("GetCursorInfo").Call(uintptr(unsafe.Pointer(&info)))
+		return info.cursor == 0
+	}
+	if !hidden() {
 		t.Errorf("the pointer is still visible: %+v", info)
 	}
+
+	// A new screen size moves the pointer out from under the window hiding it.
+	procSetCursorPos.Call(50, 50)
+	nudge(0, 0)
+	if hidden() {
+		t.Error("the pointer should be visible for the next check to mean something")
+	}
+	procSendMessage.Call(w.hwnd, wmDisplay, 32, 0)
+	time.Sleep(50 * time.Millisecond)
+	if c := cursor(); c != middle || !hidden() {
+		t.Errorf("after the screens changed, pointer at %v, %+v", c, info)
+	}
+	take()
 
 	w.device = "stale"
 	for range 10 {

@@ -27,6 +27,8 @@ int mac_start_tap(void);
 void mac_enable_tap(int on);
 void mac_capture(void);
 void mac_release(double x, double y);
+// Repairs what macOS undid without saying so. Call it now and then.
+void mac_check(void);
 int mac_displays(double *out, int max);
 int mac_secure_input(void);
 char *mac_computer_name(void); // free

@@ -62,7 +62,7 @@ func (r *rig) cross(t *testing.T) {
 
 func (r *rig) expect(t *testing.T, want ...link.Msg) {
 	t.Helper()
-	if got := r.take(); !reflect.DeepEqual(got, want) {
+	if got := r.take(); len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
 		t.Errorf("sent %v, want %v", got, want)
 	}
 }
@@ -303,4 +303,66 @@ func TestKeymapWorksBothWays(t *testing.T) {
 	if _, err := NewKeymap("cmd", "alt", "win"); err == nil {
 		t.Error("bad modifier name accepted")
 	}
+}
+
+// Switching the monitor between full screen and split screen takes the Mac's
+// screen away for a moment and brings it back with another size.
+func TestReturnsToTheScreenThatIsThereNow(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		edge  Edge
+		now   []Rect
+		homeX float64
+	}{
+		{"Mac, wider", Right, []Rect{{0, 0, 3440, 1440}}, 3438},
+		{"Mac, narrower", Right, []Rect{{0, 0, 1000, 1440}}, 998},
+		{"Mac, second screen beyond", Right, []Rect{{0, 0, 1000, 1440}, {1000, 0, 800, 1440}}, 1798},
+		{"PC, moved", Left, []Rect{{-500, 0, 500, 1440}, {0, 0, 1000, 1440}}, -499},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := setup(t, c.edge)
+			r.cross(t)
+			r.SetDisplays(c.now)
+			if !r.Away() {
+				t.Fatal("must stay on the other computer")
+			}
+			r.Switch(map[Edge]Direction{Right: ToMac, Left: ToPC}[c.edge])
+			if r.host.at != (Point{c.homeX, 720}) {
+				t.Fatalf("returned to %v, want %v,720", r.host.at, c.homeX)
+			}
+		})
+	}
+}
+
+// When the system stops asking Seam about input for a moment, it does not say
+// what it kept to itself: possibly that a key was let go.
+func TestLetGoReleasesThereAndStays(t *testing.T) {
+	r := setup(t, Right)
+	r.Button(ButtonRight, true, true) // its release goes missing
+	r.LetGo()
+	r.cross(t)
+	r.Key(0, true, true) // A
+	r.Button(ButtonLeft, true, true)
+	r.take()
+	r.LetGo()
+	r.expect(t, link.Msg{Type: link.Key, A: 0x1E, B: 0}, link.Msg{Type: link.Button, A: ButtonLeft, B: 0})
+	if !r.Away() || r.host.captured != 1 {
+		t.Fatal("the pointer should stay where it is")
+	}
+	r.Key(0, false, true) // the real releases, late
+	r.Button(ButtonLeft, false, true)
+	r.expect(t)
+}
+
+func TestLateReleaseEndsWhereTheKeyWasPressed(t *testing.T) {
+	r := setup(t, Right)
+	r.Key(1, true, true) // S, held here while the shortcut switches
+	r.Button(ButtonRight, true, true)
+	r.Switch(ToPC)
+	r.LetGo()
+	r.take()
+	if r.Key(1, false, true) || r.Button(ButtonRight, false, true) {
+		t.Fatal("dropped the release, so it stays pressed here")
+	}
+	r.expect(t)
 }

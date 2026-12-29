@@ -4,6 +4,7 @@
 #import <IOKit/IOKitLib.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include "mac.h"
 #include "_cgo_export.h"
 
@@ -14,7 +15,7 @@ extern CGSConnectionID CGSMainConnectionID(void);
 extern CGError CGSSetConnectionProperty(CGSConnectionID, CGSConnectionID, CFStringRef, CFTypeRef);
 
 static CFMachPortRef tap;
-static int tap_wanted = 1;
+static atomic_int tap_wanted = 1;
 
 // Marks events that Seam itself created.
 const int64_t kSeamTag = 0x5345414D;
@@ -29,9 +30,105 @@ int mac_trusted(int prompt) {
 	return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)o);
 }
 
+// ---- The Mac's pointer while the PC has the mouse
+//
+// Dropping mouse movement in the tap does not stop the pointer: it has to be
+// disconnected from the mouse. macOS forgets about that, and about hiding the
+// pointer, whenever the screens change, for example when a monitor is switched
+// between split and full screen. The mouse would then move both computers.
+
+// When the pointer was last frozen, or 0 while it is free.
+static _Atomic uint64_t frozen_at;
+
+static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+// These calls wait for the window server, which is busy while the screens change.
+// Input must not wait for that: macOS stops asking a tap that takes a second to
+// answer, and gives everything to the Mac's apps instead.
+static dispatch_queue_t pointer_queue(void) {
+	static dispatch_queue_t q;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		q = dispatch_queue_create("seam pointer",
+			dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+	});
+	return q;
+}
+
+static int pointer_visible(void) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	return CGCursorIsVisible(); // there is no replacement
+#pragma clang diagnostic pop
+}
+
+static void freeze(void) {
+	CGAssociateMouseAndMouseCursorPosition(false);
+	if (pointer_visible()) {
+		// Hiding is counted. Showing first keeps the count at one, whether or
+		// not macOS has forgotten the last time.
+		CGDisplayShowCursor(kCGDirectMainDisplay);
+		CGDisplayHideCursor(kCGDirectMainDisplay);
+	}
+	frozen_at = now();
+}
+
+void mac_capture(void) { dispatch_async(pointer_queue(), ^{ freeze(); }); }
+
+void mac_release(double x, double y) {
+	dispatch_async(pointer_queue(), ^{
+		frozen_at = 0;
+		CGWarpMouseCursorPosition(CGPointMake(x, y));
+		// Reconnecting after the warp also skips the quarter second in which
+		// macOS otherwise ignores the mouse following a warp.
+		CGAssociateMouseAndMouseCursorPosition(true);
+		CGDisplayShowCursor(kCGDirectMainDisplay);
+	});
+}
+
+static void freeze_again(void) {
+	dispatch_async(pointer_queue(), ^{ if (frozen_at) freeze(); });
+}
+
+static void on_screens(CGDirectDisplayID d, CGDisplayChangeSummaryFlags f, void *ctx) {
+	if (!(f & kCGDisplayBeginConfigurationFlag)) freeze_again();
+}
+
+// check_frozen gets the position of every movement that went to the PC. It is
+// always the same one, unless the Mac's pointer moves too.
+static void check_frozen(double x, double y) {
+	static uint64_t since;
+	static double was_x, was_y;
+	uint64_t f = frozen_at;
+	if (!f || now() - f < 50 * NSEC_PER_MSEC) return; // some are still on their way
+	if (since == f && (x != was_x || y != was_y)) {
+		freeze_again();
+		goLoose();
+	}
+	since = f;
+	was_x = x;
+	was_y = y;
+}
+
+void mac_check(void) {
+	if (frozen_at && pointer_visible()) {
+		freeze_again();
+		goLoose();
+	}
+	if (tap && tap_wanted && !CGEventTapIsEnabled(tap)) {
+		CGEventTapEnable(tap, true);
+		goMissed();
+	}
+}
+
+// ---- Watching
+
 static CGEventRef on_event(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *ctx) {
 	if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-		if (tap_wanted) CGEventTapEnable(tap, true);
+		if (tap_wanted) {
+			CGEventTapEnable(tap, true);
+			goMissed();
+		}
 		return e;
 	}
 	if (CGEventGetIntegerValueField(e, kCGEventSourceUserData) == kSeamTag) return e;
@@ -85,7 +182,9 @@ static CGEventRef on_event(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 	default:
 		return e;
 	}
-	return goEvent(&ev) ? NULL : e;
+	if (!goEvent(&ev)) return e;
+	if (ev.kind == KIND_MOVE) check_frozen(ev.x, ev.y);
+	return NULL;
 }
 
 // The tap has its own thread so an open menu or a busy UI never delays input.
@@ -112,6 +211,8 @@ int mac_start_tap(void) {
 	if (!tap) return 0;
 	CGSConnectionID c = CGSMainConnectionID();
 	CGSSetConnectionProperty(c, c, CFSTR("SetsCursorInBackground"), kCFBooleanTrue);
+	CGDisplayRemoveReconfigurationCallback(on_screens, NULL); // from an earlier start
+	CGDisplayRegisterReconfigurationCallback(on_screens, NULL);
 	CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(NULL, tap, 0);
 	pthread_t t;
 	return pthread_create(&t, NULL, tap_thread, src) == 0;
@@ -120,19 +221,6 @@ int mac_start_tap(void) {
 void mac_enable_tap(int on) {
 	tap_wanted = on;
 	if (tap) CGEventTapEnable(tap, on);
-}
-
-void mac_capture(void) {
-	CGAssociateMouseAndMouseCursorPosition(false);
-	CGDisplayHideCursor(kCGDirectMainDisplay);
-}
-
-void mac_release(double x, double y) {
-	CGWarpMouseCursorPosition(CGPointMake(x, y));
-	// Reconnecting after the warp also skips the quarter second in which macOS
-	// otherwise ignores the mouse following a warp.
-	CGAssociateMouseAndMouseCursorPosition(true);
-	CGDisplayShowCursor(kCGDirectMainDisplay);
 }
 
 int mac_displays(double *out, int max) {

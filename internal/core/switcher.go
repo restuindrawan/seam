@@ -8,6 +8,7 @@ package core
 
 import (
 	"math"
+	"slices"
 	"sync"
 
 	"seam/internal/link"
@@ -130,6 +131,11 @@ func (s *Switcher) SetDisplays(d []Rect) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.displays = d
+	if s.away && !slices.Contains(d, s.exit) {
+		if o, ok := s.outer(); ok {
+			s.exit = o // the display it left is gone or has another size
+		}
+	}
 }
 
 // Attach connects the other computer. The pointer can go there once its screen
@@ -155,9 +161,32 @@ func (s *Switcher) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.leave()
-	clear(s.hereButtons)
-	clear(s.hereKeys)
+	s.letGo()
+}
+
+// LetGo releases everything that is held, but leaves the pointer where it is. It
+// is for when some input was missed, possibly the release of a key.
+func (s *Switcher) LetGo() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.letGo()
+}
+
+func (s *Switcher) letGo() {
+	if s.away {
+		for code := range s.thereKeys {
+			if scan, ok := s.wire(code); ok {
+				s.send(link.Msg{Type: link.Key, A: scan})
+			}
+		}
+		for b := range s.thereButtons {
+			s.send(link.Msg{Type: link.Button, A: int32(b)})
+		}
+	}
 	clear(s.thereKeys)
+	clear(s.thereButtons)
+	clear(s.hereKeys)
+	clear(s.hereButtons)
 }
 
 func (s *Switcher) SetThereScreen(w, h int32) {
@@ -255,6 +284,20 @@ func (s *Switcher) atEdge(p Point) (Rect, bool) {
 	return Rect{}, false
 }
 
+// outer returns a display that the other computer is next to, at half its height.
+func (s *Switcher) outer() (Rect, bool) {
+	for _, d := range s.displays {
+		x := d.X
+		if s.edge == Right {
+			x = d.X + d.W - 1
+		}
+		if _, ok := s.atEdge(Point{x, d.Y + d.H/2}); ok {
+			return d, true
+		}
+	}
+	return Rect{}, false
+}
+
 func (s *Switcher) enter(from Rect, y float64) {
 	s.away, s.exit, s.stray = true, from, 0
 	s.wheelX, s.wheelY = 0, 0
@@ -304,16 +347,14 @@ func (s *Switcher) Button(b int, down, shared bool) bool {
 		}
 		return true
 	}
-	if !s.away || (!down && s.hereButtons[b]) {
+	if !s.away || (!down && !s.thereButtons[b]) {
 		set(s.hereButtons, b, down)
 		return false
 	}
 	if b > ButtonForward {
 		return true
 	}
-	if down || s.thereButtons[b] {
-		s.send(link.Msg{Type: link.Button, A: int32(b), B: flag(down)})
-	}
+	s.send(link.Msg{Type: link.Button, A: int32(b), B: flag(down)})
 	set(s.thereButtons, b, down)
 	return true
 }
@@ -347,15 +388,8 @@ func (s *Switcher) Switch(to Direction) bool {
 	if (to == ToMac) == (s.edge == Right) {
 		s.leave()
 	} else if !s.away && s.ready() {
-		for _, d := range s.displays {
-			x := d.X
-			if s.edge == Right {
-				x = d.X + d.W - 1
-			}
-			if d, ok := s.atEdge(Point{x, d.Y + d.H/2}); ok {
-				s.enter(d, d.Y+d.H/2)
-				break
-			}
+		if d, ok := s.outer(); ok {
+			s.enter(d, d.Y+d.H/2)
 		}
 	}
 	return true
@@ -391,8 +425,10 @@ func (s *Switcher) key(code int, down, shared, modifier bool) bool {
 		set(s.hereKeys, code, down)
 		return down
 	}
-	scan, ok := s.wire(code)
-	if ok && (down || s.thereKeys[code]) {
+	if !down && !s.thereKeys[code] {
+		return false // not pressed there, so if at all, then here
+	}
+	if scan, ok := s.wire(code); ok {
 		set(s.thereKeys, code, down)
 		s.send(link.Msg{Type: link.Key, A: scan, B: flag(down)})
 	}
