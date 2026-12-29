@@ -27,10 +27,19 @@ var (
 const (
 	wmNull       = 0x0000
 	wmDestroy    = 0x0002
+	wmMove       = 0x0003
+	wmSize       = 0x0005
+	wmSetFocus   = 0x0007
+	wmClose      = 0x0010
 	wmEndSession = 0x0016
+	wmSettings   = 0x001A
 	wmSetCursor  = 0x0020
+	wmMinMax     = 0x0024
 	wmDisplay    = 0x007E
 	wmInput      = 0x00FF
+	wmDevices    = 0x0219
+	wmDPI        = 0x02E0
+	wmColors     = 0x0320
 	wmUser       = 0x0400
 	wmApp        = 0x8000
 )

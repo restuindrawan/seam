@@ -6,6 +6,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"seam/internal/config"
@@ -21,10 +22,14 @@ const openFor = 5 * time.Minute
 
 // Open reports whether a new PC may ask to pair: when asked for, or while there
 // is no PC yet. Otherwise anyone on the network could keep bringing up prompts.
+// On a PC it reports whether it is looking for a new Mac.
 func (e *Engine) Open() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.side == config.Mac && e.prompt == nil &&
+	if e.side == config.PC {
+		return e.prompt == nil && (len(e.cfg.Peers) == 0 || time.Now().Before(e.freshTill))
+	}
+	return e.prompt == nil &&
 		(time.Now().Before(e.pairUntil) || len(e.cfg.Peers) == 0 && time.Now().After(e.quietTill))
 }
 
@@ -186,12 +191,15 @@ func (e *Engine) findNew(cfg config.Config) {
 }
 
 // Rescan looks for a Mac again, including ones that were declined. With fresh
-// it looks for a new one for a while even if this PC has a Mac already.
+// it looks for a new one for a while even if this PC has a Mac already; without,
+// that ends.
 func (e *Engine) Rescan(fresh bool) {
 	e.mu.Lock()
 	clear(e.skip)
+	e.freshTill = time.Time{}
 	if fresh {
 		e.freshTill = time.Now().Add(openFor)
+		time.AfterFunc(openFor, e.touch)
 		if e.conn != nil {
 			e.conn.Close()
 		}
@@ -202,6 +210,16 @@ func (e *Engine) Rescan(fresh bool) {
 	default:
 	}
 	e.touch()
+}
+
+// SetAddress says where the Mac is, for networks where it is not found. An empty
+// address goes back to looking for it.
+func (e *Engine) SetAddress(addr string) {
+	e.mu.Lock()
+	e.cfg.MacAddress = strings.TrimSpace(addr)
+	e.save()
+	e.mu.Unlock()
+	e.Rescan(false)
 }
 
 // ---- Both

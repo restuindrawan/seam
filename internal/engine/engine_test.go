@@ -206,3 +206,27 @@ func TestReconnects(t *testing.T) {
 	eventually(t, "usable", func() bool { mac.Switcher().Switch(core.ToPC); return mac.Switcher().Away() })
 	eventually(t, "arrives", func() bool { return pc.has("enter") })
 }
+
+func TestLookingForAnotherMac(t *testing.T) {
+	t.Parallel()
+	_, pc := paired(t)
+	if pc.State().Open {
+		t.Error("looking for a Mac although it has one")
+	}
+	pc.Rescan(true)
+	eventually(t, "looking", func() bool { s := pc.State(); return s.Open && !s.Connected && s.Problem == ProblemClosed })
+	if len(pc.stored().Peers) != 1 {
+		t.Error("the PC dropped its Mac before it had another")
+	}
+	pc.Rescan(false)
+	eventually(t, "back to its own Mac", func() bool { s := pc.State(); return !s.Open && s.Connected })
+
+	pc.SetAddress(" 127.0.0.1 ")
+	if a := pc.stored().MacAddress; a != "127.0.0.1" || pc.State().Address != a {
+		t.Errorf("stored the address %q", a)
+	}
+	pc.SetAddress("")
+	if pc.stored().MacAddress != "" {
+		t.Error("the address is still there")
+	}
+}

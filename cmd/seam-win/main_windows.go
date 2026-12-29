@@ -1,5 +1,5 @@
 // Seam for Windows: an icon next to the clock that connects this PC to the Mac
-// on its left.
+// on its left, and a window for its settings.
 package main
 
 import (
@@ -27,9 +27,17 @@ var (
 func main() {
 	runtime.LockOSThread() // windows belong to the thread that made them
 	mac := flag.String("mac", "", "the Mac's IP address, for networks where it is not found; auto to search again")
+	background := flag.Bool("background", false, "do not open the window; used when Windows starts Seam")
+	window := flag.Bool("window", false, "only show the window; used by Seam itself")
 	flag.Parse()
 
+	if *window {
+		showView()
+		return
+	}
 	if alreadyRunning() {
+		const anyone = ^uintptr(0)
+		procAllowSetActive.Call(anyone) // to bring its window to the front
 		h, _, _ := procFindWindow.Call(uintptr(unsafe.Pointer(wide(trayClass))), 0)
 		post(h, msgAgain, 0, 0)
 		return
@@ -55,13 +63,13 @@ func main() {
 	if startsWithWindows() {
 		startWithWindows(true) // the program may have been moved
 	}
-	if err := run(cfg); err != nil {
+	if err := run(cfg, !*background); err != nil {
 		fail("Seam could not start.", err)
 	}
 }
 
 // run returns when Seam is asked to quit.
-func run(cfg config.Config) error {
+func run(cfg config.Config, open bool) error {
 	t := &theTray
 	if err := t.create(); err != nil {
 		return err
@@ -78,11 +86,11 @@ func run(cfg config.Config) error {
 	t.last = t.eng.State()
 	t.addIcon()
 	defer func() { t.shell(iconDelete, &notifyIcon{}) }()
-	if len(cfg.Peers) == 0 {
-		t.notify("Seam is looking for your Mac", "Open Seam on the Mac too. A number to compare appears on both.")
-	}
 	if err := t.eng.Start(); err != nil {
 		return err
+	}
+	if open {
+		t.open()
 	}
 	runMessages()
 	return nil

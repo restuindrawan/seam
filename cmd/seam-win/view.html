@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Seam</title>
+<style>
+/* Sizes and colours are those of WinUI, the controls of Windows 11 itself. */
+:root {
+  color-scheme: light dark;
+  --base: light-dark(#f3f3f3, #202020);
+  --text: light-dark(rgb(0 0 0 / .8956), #fff);
+  --text-2: light-dark(rgb(0 0 0 / .6063), rgb(255 255 255 / .786));
+  --text-off: light-dark(rgb(0 0 0 / .3614), rgb(255 255 255 / .3628));
+  --card: light-dark(rgb(255 255 255 / .7), rgb(255 255 255 / .0512));
+  --card-line: light-dark(rgb(0 0 0 / .0578), rgb(0 0 0 / .1));
+  --line: light-dark(rgb(0 0 0 / .0803), rgb(255 255 255 / .0837));
+  --control: light-dark(rgb(255 255 255 / .7), rgb(255 255 255 / .0605));
+  --control-over: light-dark(rgb(249 249 249 / .5), rgb(255 255 255 / .0837));
+  --control-down: light-dark(rgb(249 249 249 / .3), rgb(255 255 255 / .0326));
+  --control-line: light-dark(rgb(0 0 0 / .0578), rgb(255 255 255 / .0698));
+  --control-edge: light-dark(rgb(0 0 0 / .1622), rgb(255 255 255 / .0698));
+  --hollow: light-dark(rgb(0 0 0 / .0241), rgb(0 0 0 / .1));
+  --hollow-over: light-dark(rgb(0 0 0 / .0578), rgb(255 255 255 / .0419));
+  --strong: light-dark(rgb(0 0 0 / .6063), rgb(255 255 255 / .6047));
+  --thumb: light-dark(#fff, #454545);
+  --accent: light-dark(var(--accent-light, #005fb8), var(--accent-dark, #60cdff));
+  --on-accent: light-dark(#fff, #000);
+  --accent-off: light-dark(rgb(0 0 0 / .2169), rgb(255 255 255 / .1581));
+  --focus: light-dark(rgb(0 0 0 / .8956), #fff);
+  --good: light-dark(#0f7b0f, #6ccb5f);
+  --bad: light-dark(#c42b1c, #ff99a4);
+  --quick: 83ms;
+  --fast: 167ms;
+  --ease: cubic-bezier(0, 0, 0, 1);
+  --icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+}
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html { scrollbar-width: thin; scrollbar-color: var(--strong) transparent; scrollbar-gutter: stable both-edges; background: var(--base); }
+html.mica { background: transparent; }
+body { font: 14px/20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); user-select: none; cursor: default; }
+main { max-width: 760px; margin: auto; padding: 12px 16px 24px; }
+h1, .number { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+h1 { font-size: 20px; line-height: 28px; font-weight: 600; }
+h2 { font-size: 14px; line-height: 20px; font-weight: 600; margin: 24px 0 8px 1px; }
+h1, h2, h3, p, .name { overflow-wrap: anywhere; text-wrap: pretty; }
+.icon { font: 20px/1 var(--icons); flex: none; width: 20px; text-align: center; }
+.small { display: block; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.off, .off .small { color: var(--text-off); }
+
+/* ---- Top */
+#top { display: flex; align-items: center; gap: 20px; padding: 12px 4px 4px; }
+#top > div { flex: 1; min-width: 0; }
+#title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#top p { color: var(--text-2); margin-top: 2px; }
+#top button { margin-top: 12px; }
+#picture { flex: none; width: 148px; height: auto; }
+#picture .left { fill: url(#mac); }
+#picture .right { fill: url(#pc); }
+#picture.apart .left { fill: light-dark(#c9cdd3, #4a4e56); }
+#picture.apart .pointer { opacity: 0; }
+#picture .left, #picture .pointer { transition: opacity var(--fast) linear; }
+#picture .body { fill: light-dark(#d8dbe0, #3a3d43); }
+.ring { display: inline-block; width: 16px; height: 16px; margin-inline-end: 8px; vertical-align: -2px; border: 2px solid var(--accent); border-inline-end-color: transparent; border-radius: 50%; animation: turn 1s linear infinite; }
+@keyframes turn { to { rotate: 1turn; } }
+
+/* ---- Cards */
+.card { background: var(--card); border: 1px solid var(--card-line); border-radius: 4px; background-clip: padding-box; }
+.card + .card { margin-top: 4px; }
+.row { display: flex; align-items: center; gap: 16px; min-height: 68px; padding: 12px 16px; }
+.row + .row, .row + .rows > .row, .rows > .row + .row { border-top: 1px solid var(--line); }
+.row > .name { flex: 1; min-width: 0; }
+.row.sub { min-height: 48px; padding: 6px 16px 6px 52px; }
+label.row:not(.off) { cursor: default; }
+.end { display: flex; align-items: center; gap: 8px; flex: none; }
+
+/* ---- Controls */
+button, input { font: inherit; color: inherit; }
+button { min-height: 32px; min-width: 96px; padding: 5px 11px 6px; border: 1px solid var(--control-line); border-bottom-color: var(--control-edge); border-radius: 4px; background: var(--control); background-clip: padding-box; transition: background-color var(--quick) linear; }
+button:hover { background: var(--control-over); background-clip: padding-box; }
+button:active { background: var(--control-down); background-clip: padding-box; border-color: var(--control-line); color: var(--text-2); }
+button.accent { background: var(--accent); color: var(--on-accent); border-color: light-dark(rgb(255 255 255 / .08), rgb(255 255 255 / .08)); border-bottom-color: light-dark(rgb(0 0 0 / .4), rgb(0 0 0 / .14)); background-clip: border-box; }
+button.accent:hover { background: color-mix(in srgb, var(--accent) 90%, transparent); }
+button.accent:active { background: color-mix(in srgb, var(--accent) 80%, transparent); color: light-dark(rgb(255 255 255 / .7), rgb(0 0 0 / .5)); border-color: transparent; }
+button.plain { min-width: 0; border-color: transparent; background: transparent; }
+button.plain:hover { background: var(--hollow-over); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+:disabled { color: var(--text-off); }
+
+input[type=checkbox], input[type=radio] { appearance: none; flex: none; position: relative; border: 1px solid var(--strong); background: var(--hollow); transition: background-color var(--quick) linear; }
+input[type=checkbox] { width: 40px; height: 20px; border-radius: 10px; }
+input[type=radio] { width: 20px; height: 20px; border-radius: 50%; }
+input[type=checkbox]::before { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 7px; background: var(--strong); transition: translate var(--fast) var(--ease), width var(--fast) var(--ease), height var(--fast) var(--ease), margin var(--fast) var(--ease); }
+input[type=radio]::before { content: ""; position: absolute; inset: 0; margin: auto; width: 0; height: 0; border-radius: 50%; background: var(--on-accent); transition: width var(--fast) var(--ease), height var(--fast) var(--ease); }
+input[type=checkbox]:checked::before { translate: 20px 0; background: var(--on-accent); }
+input[type=radio]:checked::before { width: 8px; height: 8px; }
+:is(input[type=checkbox], input[type=radio]):checked { background: var(--accent); border-color: var(--accent); }
+label:not(.off):hover input:not(:checked) { background: var(--hollow-over); }
+label:not(.off):hover input:checked { background: color-mix(in srgb, var(--accent) 90%, transparent); border-color: transparent; }
+label:not(.off):hover input[type=checkbox]::before { width: 14px; height: 14px; margin: -1px; }
+label:not(.off):active input[type=checkbox]::before { width: 17px; }
+label:not(.off):active input[type=checkbox]:checked::before { translate: 17px 0; }
+label:not(.off):hover input[type=radio]:checked::before { width: 10px; height: 10px; }
+label:not(.off):active input[type=radio]:checked::before { width: 8px; height: 8px; }
+label.off input { border-color: var(--accent-off); background: transparent; }
+label.off input::before { background: var(--text-off); }
+label.off input:checked { background: var(--accent-off); border-color: transparent; }
+label.off input:checked::before { background: light-dark(#fff, rgb(255 255 255 / .5302)); }
+
+input[type=range] {
+  --track: linear-gradient(to right, var(--accent) var(--at), var(--strong) var(--at)) center / 100% 4px no-repeat;
+  appearance: none; width: 160px; height: 32px; background: transparent; border-radius: 4px;
+}
+input[type=range]::-webkit-slider-runnable-track { height: 20px; background: var(--track); border-radius: 2px; }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--control-edge); background: radial-gradient(circle, var(--accent) var(--dot, 5.5px), var(--thumb) calc(var(--dot, 5.5px) + .75px)); }
+input[type=range]:hover { --dot: 6.5px; }
+input[type=range]:active { --dot: 4.5px; }
+input[type=range]:disabled { --accent: light-dark(#c5c5c5, #525252); --strong: var(--accent); --thumb: light-dark(#fff, #2b2b2b); }
+output { min-width: 40px; text-align: end; font-variant-numeric: tabular-nums; }
+
+input[type=text] { width: 100%; height: 32px; padding: 5px 10px 6px; border: 1px solid var(--control-line); border-bottom-color: var(--strong); border-radius: 4px; background: var(--control); background-clip: padding-box; user-select: text; cursor: text; }
+input[type=text]:focus { outline: none; background: light-dark(#fff, rgb(30 30 30 / .7)); border-bottom-color: var(--accent); box-shadow: inset 0 -1px var(--accent); }
+input[type=text]::placeholder { color: var(--text-2); }
+
+.keys { display: flex; gap: 4px; }
+kbd { font: inherit; font-size: 12px; line-height: 16px; min-width: 24px; padding: 3px 6px; text-align: center; border: 1px solid var(--control-line); border-bottom-color: var(--control-edge); border-radius: 4px; background: var(--control); background-clip: padding-box; }
+.good::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-inline-end: 6px; border-radius: 50%; background: var(--good); }
+
+footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 24px; }
+footer p { flex: 1 1 240px; margin-inline-start: 1px; }
+footer .end { margin-inline-start: auto; }
+
+/* ---- Dialogs */
+dialog { width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 32px); margin: auto; padding: 0; border: 1px solid light-dark(rgb(117 117 117 / .4), rgb(117 117 117 / .4)); border-radius: 8px; background: light-dark(#fff, #2b2b2b); color: inherit; box-shadow: 0 32px 64px rgb(0 0 0 / .19), 0 2px 21px rgb(0 0 0 / .15); overflow: auto; outline: none; }
+dialog::backdrop { background: rgb(0 0 0 / .3); }
+dialog[open] { animation: appear 250ms var(--ease); }
+dialog[open]::backdrop { animation: fade 167ms linear; }
+@keyframes appear { from { opacity: 0; scale: 1.05; } }
+@keyframes fade { from { opacity: 0; } }
+dialog .body { padding: 24px; }
+dialog h1 { margin-bottom: 12px; }
+dialog p + p, dialog input { margin-top: 12px; }
+dialog .buttons { display: flex; gap: 8px; padding: 24px; background: var(--base); border-top: 1px solid var(--card-line); }
+dialog .buttons button { flex: 1; min-width: 0; }
+.number { font-size: 48px; line-height: 64px; font-weight: 600; letter-spacing: .02em; text-align: center; font-variant-numeric: tabular-nums; margin: 4px 0 12px; }
+.waiting { height: 3px; overflow: hidden; border-radius: 2px; }
+.waiting::before { content: ""; display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--accent); animation: slide 1.6s cubic-bezier(.4, 0, .6, 1) infinite; }
+@keyframes slide { from { translate: -100%; } to { translate: 250%; } }
+
+@media (width < 480px) {
+  #picture { width: 104px; }
+  .row.wrap { flex-wrap: wrap; }
+  .row.wrap > .name { flex-basis: calc(100% - 36px); }
+  .row.wrap > .end { margin-inline-start: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::backdrop { transition: none !important; }
+  dialog[open], dialog[open]::backdrop { animation: none; }
+  .ring, .waiting::before { animation-duration: 6s; }
+}
+@media (forced-colors: active) {
+  .card, dialog, kbd { border-color: CanvasText; }
+  .icon, .ring, .good::before, #picture { forced-color-adjust: none; color: CanvasText; }
+  input[type=checkbox], input[type=radio], input[type=range], .waiting::before { forced-color-adjust: none; --accent: Highlight; --on-accent: HighlightText; --strong: ButtonText; --hollow: ButtonFace; --hollow-over: ButtonFace; --thumb: ButtonFace; --control-edge: ButtonText; --accent-off: GrayText; --text-off: GrayText; }
+  :focus-visible { outline-color: Highlight; }
+}
+</style>
+
+<main>
+  <header id="top">
+    <svg id="picture" viewBox="0 0 148 84" aria-hidden="true">
+      <defs>
+        <linearGradient id="mac" x2="0" y2="1"><stop stop-color="#4b5468"/><stop offset="1" stop-color="#1f2430"/></linearGradient>
+        <linearGradient id="pc" x2="0" y2="1"><stop stop-color="#4ea1ff"/><stop offset="1" stop-color="#0a63e0"/></linearGradient>
+      </defs>
+      <path class="body" d="M60 66h28l3 13h7a2 2 0 0 1 0 4H50a2 2 0 0 1 0-4h7z"/>
+      <rect class="body" width="148" height="68" rx="6"/>
+      <path class="left" d="M7 3h67v62H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4z"/>
+      <path class="right" d="M74 3h67a4 4 0 0 1 4 4v54a4 4 0 0 1-4 4H74z"/>
+      <path class="pointer" fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M68 19v25l5.900-5.250 4 9 4.450-2-3.950-8.650h7.700z"/>
+    </svg>
+    <div>
+      <h1 id="title" role="status"></h1>
+      <p id="detail"></p>
+      <button id="act"></button>
+    </div>
+  </header>
+
+  <section id="input" aria-labelledby="input-title">
+    <h2 id="input-title">Keyboard and mouse</h2>
+    <div class="card" role="radiogroup" aria-labelledby="host-title" aria-describedby="host-about">
+      <div class="row">
+        <span class="icon" aria-hidden="true">&#xE765;</span>
+        <div class="name"><div id="host-title">Use the keyboard and mouse of</div><div class="small" id="host-about">They control both computers.</div></div>
+      </div>
+      <label class="row sub"><input type="radio" name="host" value="mac" data-mac><span class="name" id="host-mac"></span></label>
+      <label class="row sub"><input type="radio" name="host" value="pc" data-mac><span class="name" id="host-pc"></span></label>
+    </div>
+    <div class="card" id="mice" role="group" aria-labelledby="mice-title">
+      <div class="row">
+        <span class="icon" aria-hidden="true">&#xE962;</span>
+        <div class="name"><div id="mice-title">Mice that can go to the Mac</div><div class="small" id="mice-about">The others only work on this PC. Keyboards always follow the pointer.</div></div>
+      </div>
+      <div class="rows" id="mice-list"></div>
+    </div>
+    <div class="card">
+      <div class="row wrap">
+        <span class="icon" aria-hidden="true">&#xEC4A;</span>
+        <label class="name" for="pointerSpeed"><span id="pointer-name">Pointer speed</span><span class="small" id="pointer-about"></span></label>
+        <div class="end"><output for="pointerSpeed"></output><input type="range" id="pointerSpeed" aria-labelledby="pointer-name" aria-describedby="pointer-about" min=".25" max="3" step=".25" data-mac></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row wrap">
+        <span class="icon" aria-hidden="true">&#xEC8F;</span>
+        <label class="name" for="scrollSpeed"><span id="scroll-name">Scrolling speed</span><span class="small" id="scroll-about"></span></label>
+        <div class="end"><output for="scrollSpeed"></output><input type="range" id="scrollSpeed" aria-labelledby="scroll-name" aria-describedby="scroll-about" min=".25" max="3" step=".25" data-mac></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="sharing" aria-labelledby="sharing-title">
+    <h2 id="sharing-title">Sharing</h2>
+    <div class="card">
+      <label class="row">
+        <span class="icon" aria-hidden="true">&#xE8C8;</span>
+        <span class="name"><span id="clipboard-name">Share copy and paste</span><span class="small" id="clipboard-about">Copy text or an image on one computer and paste it on the other.</span></span>
+        <input type="checkbox" role="switch" id="clipboard" aria-labelledby="clipboard-name" aria-describedby="clipboard-about" data-mac>
+      </label>
+    </div>
+  </section>
+
+  <section aria-labelledby="general-title">
+    <h2 id="general-title">This PC</h2>
+    <div class="card">
+      <label class="row">
+        <span class="icon" aria-hidden="true">&#xE7E8;</span>
+        <span class="name"><span id="startup-name">Start with Windows</span><span class="small" id="startup-about">Seam opens next to the clock when you sign in.</span></span>
+        <input type="checkbox" role="switch" id="startup" aria-labelledby="startup-name" aria-describedby="startup-about">
+      </label>
+    </div>
+    <div class="card" id="shortcuts">
+      <div class="row wrap">
+        <span class="icon" aria-hidden="true">&#xEDA7;</span>
+        <div class="name">Go to the Mac<div class="small">Also brings the pointer back if it seems stuck.</div></div>
+        <div class="end keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Win</kbd><kbd aria-label="Left arrow">←</kbd></div>
+      </div>
+      <div class="row wrap">
+        <span class="icon" aria-hidden="true"></span>
+        <div class="name">Come back to this PC</div>
+        <div class="end keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Win</kbd><kbd aria-label="Right arrow">→</kbd></div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="mac-title">
+    <h2 id="mac-title">Mac</h2>
+    <div class="card" id="peer">
+      <div class="row wrap">
+        <span class="icon" aria-hidden="true">&#xE7F4;</span>
+        <div class="name"><div id="peer-name"></div><div class="small" id="peer-state"></div></div>
+        <div class="end"><button id="other">Use another Mac</button><button id="forget">Forget</button></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row wrap">
+        <span class="icon" aria-hidden="true">&#xE774;</span>
+        <div class="name">Address of the Mac<div class="small" id="address-about"></div></div>
+        <div class="end"><button id="address" aria-label="Change address">Change</button></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <p class="small">Closing this window does not quit Seam. It stays next to the clock.<span class="small" id="version"></span></p>
+    <div class="end"><button class="plain" id="log">Show log</button><button id="quit">Quit Seam</button></div>
+  </footer>
+</main>
+
+<dialog id="pair" aria-labelledby="pair-title" aria-describedby="pair-about">
+  <div class="body">
+    <h1 id="pair-title"></h1>
+    <p class="number" id="pair-number"></p>
+    <p id="pair-about"></p>
+    <p class="waiting" id="pair-waiting" role="progressbar" aria-label="Waiting for the Mac"></p>
+  </div>
+  <div class="buttons" id="pair-buttons"><button class="accent" id="yes">Connect</button><button id="no" autofocus>Don’t connect</button></div>
+</dialog>
+
+<dialog id="forget-ask" aria-labelledby="forget-title">
+  <form method="dialog">
+    <div class="body"><h1 id="forget-title"></h1><p>To use it again, you have to pair the two computers again.</p></div>
+    <div class="buttons"><button class="accent" value="yes">Forget</button><button autofocus>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="address-ask" aria-labelledby="address-title" aria-describedby="address-help">
+  <form method="dialog">
+    <div class="body">
+      <h1 id="address-title">Address of the Mac</h1>
+      <p id="address-help">Only needed if this PC does not find the Mac by itself. On the Mac, open System Settings, then Network, and choose Details to see its IP address.</p>
+      <input type="text" id="address-text" aria-label="IP address" placeholder="Find it automatically" autocomplete="off" spellcheck="false" maxlength="100" autofocus>
+    </div>
+    <div class="buttons"><button class="accent" value="yes">Save</button><button value="" type="button" id="address-cancel">Cancel</button></div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+// Seam calls look() and show(); the page sends back what was chosen.
+const $ = id => document.getElementById(id);
+const send = (what, value = "") => window.chrome.webview.postMessage(JSON.stringify({ do: what, value: String(value) }));
+const text = (id, s) => { if ($(id).textContent !== s) $(id).textContent = s; };
+let view, action;
+
+function look(l) {
+  const root = document.documentElement;
+  root.classList.toggle("mica", l.mica);
+  for (const [name, color] of [["--accent-light", l.accentLight], ["--accent-dark", l.accentDark]]) {
+    if (color) root.style.setProperty(name, color); else root.style.removeProperty(name);
+  }
+}
+
+// headline is what the first lines say: title, explanation, whether Seam is busy
+// looking, and a button for what can be done about it.
+function headline(v) {
+  const mac = v.peer || "the Mac", many = v.peers.length > 0;
+  if (v.connected) {
+    return [`Connected to ${mac}`, "Push the pointer past the left edge of this screen to go to the Mac."];
+  }
+  if (v.problem === "version") {
+    return ["Seam needs an update", "The Mac has a different version. Install the same one on both computers.", false, ["Get the latest version", "download"]];
+  }
+  if (v.problem === "no") {
+    return ["Not connected", "The two computers were not paired.", false, ["Try again", "search"]];
+  }
+  if (many && v.open) {
+    return ["Looking for another Mac…", "On that Mac, open Seam Settings, then Computers, and choose Connect a PC.", true, ["Cancel", "stop"]];
+  }
+  if (many) {
+    return [`Looking for ${mac}…`, "Make sure that it is on, has Seam open and is on the same network.", true];
+  }
+  if (v.problem === "closed") {
+    return ["Your Mac is not looking for a PC", "On the Mac, open Seam Settings, then Computers, and choose Connect a PC.", true];
+  }
+  return ["Looking for your Mac…", "Open Seam on the Mac too, on the same network. Both then show a number to compare.", true];
+}
+
+function show(v) {
+  view = v;
+  const paired = v.peers.length > 0, mac = v.peer || "Mac", onMac = v.host === "mac";
+  const [title, detail, busy, act] = headline(v);
+  if ($("title").dataset.text !== title) {
+    $("title").dataset.text = title;
+    $("title").replaceChildren(...(busy ? [ring()] : []), title);
+  }
+  text("detail", detail);
+  $("picture").classList.toggle("apart", !v.connected);
+  action = act?.[1];
+  $("act").hidden = !act;
+  if (act) text("act", act[0]);
+
+  $("input").hidden = $("sharing").hidden = $("peer").hidden = !paired;
+  for (const c of document.querySelectorAll("[data-mac]")) { // the Mac keeps these
+    c.disabled = !v.connected;
+    c.closest("label, .row").classList.toggle("off", !v.connected);
+  }
+  text("host-about", v.connected ? "They control both computers." : "Can be changed while the Mac is connected.");
+  for (const r of document.querySelectorAll("[name=host]")) r.checked = r.value === v.host;
+  text("host-mac", mac);
+  text("host-pc", `This PC (${v.name})`);
+  $("mice").hidden = onMac;
+  mice(v.devices);
+  text("pointer-about", onMac ? "How fast the pointer moves on this PC" : "How fast the pointer moves on the Mac");
+  text("scroll-about", onMac ? "How far it scrolls on this PC" : "How far it scrolls on the Mac");
+  slider($("pointerSpeed"), v.pointerSpeed);
+  slider($("scrollSpeed"), v.scrollSpeed);
+  $("clipboard").checked = v.clipboard;
+  $("startup").checked = v.startup;
+
+  text("peer-name", mac);
+  text("peer-state", v.connected ? "Connected" : "Not connected");
+  $("peer-state").classList.toggle("good", v.connected);
+  $("other").disabled = v.open;
+  text("address-about", v.address || "Found automatically");
+  text("version", `Version ${v.version}`);
+  pair(v.prompt);
+}
+
+function ring() {
+  const r = document.createElement("span");
+  r.className = "ring";
+  return r;
+}
+
+// mice keeps the rows that stay, so that the focus does too.
+function mice(list) {
+  const rows = new Map([...$("mice-list").children].map(r => [r.dataset.id, r]));
+  for (const d of list) {
+    let row = rows.get(d.id);
+    rows.delete(d.id);
+    if (!row) {
+      row = document.createElement("label");
+      row.className = "row sub";
+      row.dataset.id = d.id;
+      const name = document.createElement("span"), box = document.createElement("input");
+      name.className = "name";
+      box.type = "checkbox";
+      box.role = "switch";
+      box.onchange = () => send(box.checked ? "share" : "keep", d.id);
+      row.append(name, box);
+      $("mice-list").append(row);
+    }
+    row.firstChild.textContent = d.name;
+    row.lastChild.checked = d.shared;
+  }
+  for (const gone of rows.values()) gone.remove();
+  text("mice-about", list.length ? "The others only work on this PC. Keyboards always follow the pointer." : "No mouse is connected.");
+}
+
+const times = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
+
+function slider(s, value) {
+  if (s.dataset.held) return;
+  s.dataset.sign = value < 0 ? -1 : 1; // a negative scrolling speed is the other direction
+  s.value = Math.abs(value);
+  paint(s);
+}
+
+function paint(s) {
+  const at = (s.value - s.min) / (s.max - s.min);
+  s.style.setProperty("--at", `calc(10px + (100% - 20px) * ${at})`);
+  const label = `${times.format(s.value)}×`;
+  s.previousElementSibling.value = label;
+  s.setAttribute("aria-valuetext", label);
+}
+
+for (const s of document.querySelectorAll("[type=range]")) {
+  s.oninput = () => { clearTimeout(s.wait); s.dataset.held = 1; paint(s); };
+  s.onchange = () => { // what comes back at first may be older than this
+    clearTimeout(s.wait);
+    s.wait = setTimeout(() => delete s.dataset.held, 400);
+    send(s.id, s.value * s.dataset.sign);
+  };
+}
+
+function pair(p) {
+  const d = $("pair");
+  if (!p) return d.close();
+  text("pair-title", p.answered ? `Now choose Allow on ${p.name}` : `Does ${p.name} show this number?`);
+  text("pair-number", p.number);
+  text("pair-about", p.answered ? "It should show the same number." : "If it does, choose Connect here and Allow on the Mac. If not, someone else may be trying to connect.");
+  $("pair-waiting").hidden = !p.answered;
+  $("pair-buttons").hidden = p.answered;
+  if (!d.open) {
+    for (const o of document.querySelectorAll("dialog[open]")) o.close();
+    d.showModal();
+  }
+}
+const answer = yes => view.prompt && send(yes ? "yes" : "no", view.prompt.number);
+$("yes").onclick = () => answer(true);
+$("no").onclick = () => answer(false);
+$("pair").oncancel = e => { // Esc
+  e.preventDefault();
+  if (view.prompt && !view.prompt.answered) answer(false);
+};
+$("pair").onclose = () => view.prompt && pair(view.prompt); // only the answer ends it
+
+for (const r of document.querySelectorAll("[name=host]")) r.onchange = () => send("host", r.value);
+$("clipboard").onchange = e => send("clipboard", e.target.checked);
+$("startup").onchange = e => send("startup", e.target.checked);
+$("act").onclick = () => send(action);
+$("other").onclick = () => send("another");
+$("log").onclick = () => send("log");
+$("quit").onclick = () => send("quit");
+
+$("forget").onclick = () => {
+  text("forget-title", `Forget ${view.peer}?`);
+  $("forget-ask").returnValue = "";
+  $("forget-ask").showModal();
+};
+$("forget-ask").onclose = e => { if (e.target.returnValue === "yes") send("forget"); };
+
+$("address").onclick = () => {
+  $("address-text").value = view.address;
+  $("address-ask").returnValue = "";
+  $("address-ask").showModal();
+  $("address-text").select();
+};
+$("address-cancel").onclick = () => $("address-ask").close("");
+$("address-ask").onclose = e => { if (e.target.returnValue === "yes") send("address", $("address-text").value.trim()); };
+
+send("ready");
+</script>
+</html>

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -10,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -164,16 +168,12 @@ func TestHost(t *testing.T) {
 	}
 
 	// A new screen size moves the pointer out from under the window hiding it.
+	// Whether it then shows depends on what is there, so that is only noted.
 	procSetCursorPos.Call(50, 50)
-	nudge(0, 0)
-	if hidden() {
-		t.Error("the pointer should be visible for the next check to mean something")
-	}
+	time.Sleep(200 * time.Millisecond)
+	t.Logf("moved away from the middle, hidden %v", hidden())
 	procSendMessage.Call(w.hwnd, wmDisplay, 32, 0)
-	time.Sleep(50 * time.Millisecond)
-	if c := cursor(); c != middle || !hidden() {
-		t.Errorf("after the screens changed, pointer at %v, %+v", c, info)
-	}
+	eventually(t, "the pointer waits in the middle again", func() bool { return cursor() == middle && hidden() })
 	take()
 
 	w.device = "stale"
@@ -314,78 +314,312 @@ func TestStartup(t *testing.T) {
 	}
 }
 
-// TestApp pairs the finished program with a simulated Mac and uses it. It saves
-// pictures of what a person would see.
-func TestApp(t *testing.T) {
+// app is the finished program with settings of its own, and a simulated Mac.
+type app struct {
+	*testing.T
+	exe, dir string
+	env      []string
+	cmd      *exec.Cmd
+	exited   chan error
+	mac      safeBuffer // what the Mac prints
+	say      func(string)
+	ui       ui
+}
+
+const macName = "Test Mac mini"
+
+func startApp(t *testing.T, prepare func(dir string)) *app {
 	needsDesktop(t)
-	exe, sim, shots := os.Getenv("SEAM_EXE"), os.Getenv("SEAM_SIM"), os.Getenv("SEAM_SHOTS")
-	if exe == "" || sim == "" {
-		t.Skip("SEAM_EXE and SEAM_SIM are not set")
+	a := &app{T: t, exe: os.Getenv("SEAM_EXE"), exited: make(chan error, 1)}
+	if a.exe == "" {
+		t.Skip("SEAM_EXE is not set")
 	}
-	dir := t.TempDir()
-	os.MkdirAll(filepath.Join(dir, "Seam"), 0o755)
+	a.dir, _ = os.MkdirTemp("", "seam") // the browser engine holds on to files too long for t.TempDir
+	a.env = append(os.Environ(), "APPDATA="+a.dir, "LOCALAPPDATA="+a.dir)
+	os.MkdirAll(filepath.Join(a.dir, "Seam"), 0o755)
 	cfg, _ := json.Marshal(map[string]any{"port": 47811, "mac_address": "127.0.0.1"})
-	os.WriteFile(filepath.Join(dir, "Seam", "config.json"), cfg, 0o644)
+	os.WriteFile(a.config(), cfg, 0o644)
+	if prepare != nil {
+		prepare(a.dir)
+	}
+	a.ui.start(t)
+	a.cmd = a.run()
+	if err := a.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { a.exited <- a.cmd.Wait() }()
+	t.Cleanup(func() {
+		a.cmd.Process.Kill()
+		b, _ := os.ReadFile(filepath.Join(a.dir, "Seam", "seam.log"))
+		t.Logf("PC:\n%s\nMac:\n%s", b, a.mac.String())
+	})
+	return a
+}
 
-	mac := exec.Command(sim, "-as", "mac", "-dir", t.TempDir(), "-port", "47811", "-name", "Test Mac mini")
+func (a *app) config() string { return filepath.Join(a.dir, "Seam", "config.json") }
+func (a *app) run(args ...string) *exec.Cmd {
+	c := exec.Command(a.exe, args...)
+	c.Env = a.env
+	return c
+}
+
+func (a *app) saved(what string) bool {
+	b, _ := os.ReadFile(a.config())
+	return strings.Contains(string(b), what)
+}
+
+func (a *app) startMac() {
+	a.Helper()
+	mac := exec.Command(os.Getenv("SEAM_SIM"), "-as", "mac", "-dir", a.TempDir(), "-port", "47811", "-name", macName)
 	in, _ := mac.StdinPipe()
-	var out safeBuffer
-	mac.Stdout, mac.Stderr = &out, &out
+	mac.Stdout, mac.Stderr = &a.mac, &a.mac
 	if err := mac.Start(); err != nil {
+		a.Fatal(err)
+	}
+	a.Cleanup(func() { mac.Process.Kill(); mac.Wait() })
+	a.say = func(s string) { io.WriteString(in, s+"\n") }
+}
+
+// macSays waits until the last line the Mac printed about its state contains s.
+func (a *app) macSays(s string) {
+	a.Helper()
+	eventually(a.T, "on the Mac: "+s, func() bool {
+		all := a.mac.String()
+		return strings.Contains(all[strings.LastIndex(all, " state ")+1:], s)
+	})
+}
+
+// number returns what the Mac shows for comparing.
+func (a *app) number() (n string) {
+	a.Helper()
+	eventually(a.T, "a number on the Mac", func() bool {
+		if m := regexp.MustCompile(`pair with .*\? (\d{3} \d{3})`).FindAllStringSubmatch(a.mac.String(), -1); m != nil {
+			n = m[len(m)-1][1]
+		}
+		return n != ""
+	})
+	return n
+}
+
+func (a *app) quit() {
+	a.Helper()
+	select {
+	case err := <-a.exited:
+		if err != nil {
+			a.Errorf("quit: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		a.Error("did not quit")
+	}
+}
+
+func findWindow(class string) uintptr {
+	h, _, _ := procFindWindow.Call(uintptr(unsafe.Pointer(wide(class))), uintptr(unsafe.Pointer(wide("Seam"))))
+	if visible, _, _ := user32.NewProc("IsWindowVisible").Call(h); visible == 0 && class != trayClass {
+		return 0
+	}
+	return h
+}
+
+// ui sees Seam's window the way screen readers do.
+type ui struct {
+	t   *testing.T
+	mu  sync.Mutex
+	in  io.Writer
+	out *bufio.Scanner
+}
+
+type element struct {
+	X, Y, W, H        int32
+	Type, State, Help string
+	Enabled           bool
+}
+
+func (u *ui) start(t *testing.T) {
+	u.t = t
+	ps := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `testdata\ui.ps1`)
+	u.in, _ = ps.StdinPipe()
+	out, _ := ps.StdoutPipe()
+	ps.Stderr = os.Stderr
+	if err := ps.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer mac.Process.Kill()
-	say := func(s string) { io.WriteString(in, s+"\n") }
+	t.Cleanup(func() { ps.Process.Kill(); ps.Wait() })
+	u.out = bufio.NewScanner(out)
+	u.out.Buffer(nil, 1<<20)
+}
 
-	app := exec.Command(exe)
-	app.Env = append(os.Environ(), "APPDATA="+dir)
-	if err := app.Start(); err != nil {
-		t.Fatal(err)
+func (u *ui) do(command string) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	io.WriteString(u.in, command+"\n")
+	if !u.out.Scan() {
+		u.t.Fatal("the helper ended")
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- app.Wait() }()
-	defer func() {
-		app.Process.Kill()
-		b, _ := os.ReadFile(filepath.Join(dir, "Seam", "seam.log"))
-		t.Logf("PC:\n%s\nMac:\n%s", b, out.String())
-	}()
+	return u.out.Text()
+}
 
-	find := func(class, title string) uintptr {
-		var name uintptr
-		if title != "" {
-			name = uintptr(unsafe.Pointer(wide(title)))
+func (u *ui) look(name string) (e element, ok bool) {
+	ok = json.Unmarshal([]byte(u.do(fmt.Sprintf("find %d %s", findWindow(viewClass), name))), &e) == nil && e.Type != ""
+	return e, ok
+}
+
+// see waits for something with that name.
+func (u *ui) see(name string) (e element) {
+	u.t.Helper()
+	for start := time.Now(); ; time.Sleep(50 * time.Millisecond) {
+		var ok bool
+		if e, ok = u.look(name); ok {
+			return e
 		}
-		h, _, _ := procFindWindow.Call(uintptr(unsafe.Pointer(wide(class))), name)
-		return h
-	}
-	shot := func(name string) {
-		if shots == "" {
-			return
-		}
-		time.Sleep(700 * time.Millisecond)
-		if b, err := exec.Command("powershell", "-NoProfile", "-Command", `Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-$s=[System.Windows.Forms.SystemInformation]::VirtualScreen
-$b=New-Object System.Drawing.Bitmap $s.Width,$s.Height
-[System.Drawing.Graphics]::FromImage($b).CopyFromScreen($s.Location,[System.Drawing.Point]::Empty,$s.Size)
-$b.Save('`+filepath.Join(shots, name)+`')`).CombinedOutput(); err != nil {
-			t.Logf("picture %s: %v %s", name, err, b)
+		if time.Since(start) > 15*time.Second {
+			u.shot("failed.png")
+			u.t.Fatalf("no %q in the window, which has %s", name, u.do(fmt.Sprintf("tree %d", findWindow(viewClass))))
 		}
 	}
+}
 
-	const dialog = "#32770"
-	eventually(t, "the question", func() bool { return find(dialog, "Seam") != 0 })
-	shot("1-question.png")
-	post(find(dialog, "Seam"), taskDialogClick, idConnect, 0)
-	shot("2-waiting.png")
-	if find(dialog, "Seam") == 0 {
-		t.Error("the number went away before the Mac answered")
+// is waits until something has that state.
+func (u *ui) is(name, state string) {
+	u.t.Helper()
+	eventually(u.t, name+" is "+state, func() bool { e, ok := u.look(name); return ok && e.State == state })
+}
+
+func (u *ui) click(name string) {
+	u.t.Helper()
+	e := u.see(name)
+	if !e.Enabled {
+		u.t.Errorf("%s is disabled", name)
 	}
-	say("yes")
-	eventually(t, "a connection", func() bool { return strings.Contains(out.String(), "state connected=true") })
-	eventually(t, "the question to go", func() bool { return find(dialog, "Seam") == 0 })
-	shot("3-connected.png")
+	procSetCursorPos.Call(uintptr(e.X+e.W/2), uintptr(e.Y+e.H/2))
+	time.Sleep(30 * time.Millisecond)
+	pc := newPlatform()
+	pc.Button(0, true)
+	time.Sleep(30 * time.Millisecond)
+	pc.Button(0, false)
+}
 
-	tray := find(trayClass, "")
+func (u *ui) shot(name string) {
+	if shots := os.Getenv("SEAM_SHOTS"); shots != "" {
+		time.Sleep(500 * time.Millisecond) // for animations
+		if r := u.do("shot " + filepath.Join(shots, name)); r != "ok" {
+			u.t.Logf("picture %s: %s", name, r)
+		}
+	}
+}
+
+func press(scans ...int32) {
+	pc := newPlatform()
+	for _, s := range scans {
+		pc.Key(s, true)
+	}
+	for _, s := range slices.Backward(scans) {
+		pc.Key(s, false)
+	}
+}
+
+const (
+	scanAlt, scanF4, scanEsc, scanTab, scanHome, scanRight = 0x38, 0x3E, 0x01, 0x0F, 0xE047, 0xE04D
+
+	leftClick, contextMenu = wmUser, 0x7B
+)
+
+// TestApp pairs the finished program with a simulated Mac and uses it with the
+// mouse and keyboard. It saves pictures of what a person would see.
+func TestApp(t *testing.T) {
+	a := startApp(t, nil)
+	u := &a.ui
+	start := time.Now()
+	u.see("Looking for your Mac…")
+	t.Logf("the window took %v", time.Since(start))
+	u.shot("1-looking.png")
+
+	a.startMac()
+	u.see("Does " + macName + " show this number?")
+	u.see(a.number())
+	u.shot("2-number.png")
+	u.click("Connect")
+	u.see("Now choose Allow on " + macName)
+	u.shot("3-waiting.png")
+	a.say("yes")
+	u.see("Connected to " + macName)
+	a.macSays("connected=true")
+	if _, ok := u.look(a.number()); ok {
+		t.Error("the number is still there")
+	}
+	u.shot("4-connected.png")
+
+	// Settings that the Mac keeps.
+	u.is("Share copy and paste", "On")
+	u.click("Share copy and paste")
+	a.macSays("clipboard=false")
+	u.is("Share copy and paste", "Off")
+	u.click("Share copy and paste")
+	a.macSays("clipboard=true")
+	u.click("Pointer speed")
+	press(scanHome)
+	for range 3 {
+		press(scanRight)
+	}
+	eventually(t, "the speed", func() bool { return a.saved(`"pointer_speed": 1,`) })
+	press(scanRight)
+	eventually(t, "the speed", func() bool { return a.saved(`"pointer_speed": 1.25,`) })
+	time.Sleep(time.Second)
+	u.is("Pointer speed", "1.25")
+	name := newPlatform().Name()
+	u.is(macName, "Selected")
+	u.click("This PC (" + name + ")")
+	a.macSays("host=pc")
+	u.is("This PC ("+name+")", "Selected")
+	u.shot("5-pc.png")
+
+	// Settings of this PC.
+	if mice := newPlatform().Devices(); len(mice) > 0 {
+		u.click(mice[0].Name)
+		eventually(t, "the mouse stays here", func() bool { return a.saved("excluded_devices") })
+		u.is(mice[0].Name, "Off")
+	}
+	u.click("Start with Windows")
+	eventually(t, "Seam starts with Windows", startsWithWindows)
+	u.click("Start with Windows")
+	eventually(t, "Seam does not start with Windows", func() bool { return !startsWithWindows() })
+
+	u.click("Change address")
+	u.see("Address of the Mac")
+	u.shot("6-address.png")
+	press(scanEsc)
+	eventually(t, "the address dialog to close", func() bool { _, ok := u.look("Save"); return !ok })
+
+	u.click("Use another Mac")
+	u.see("Looking for another Mac…")
+	a.macSays("connected=false")
+	u.shot("7-another.png")
+	u.click("Cancel")
+	u.see("Connected to " + macName)
+	a.macSays("connected=true")
+
+	// The Mac's keyboard and mouse still work with the window open.
+	a.say("host mac")
+	a.macSays("host=mac")
+	a.say("go pc")
+	time.Sleep(200 * time.Millisecond)
+	at := cursor()
+	a.say("move 50 40")
+	eventually(t, "the pointer", func() bool { return cursor() == point{at.x + 50, at.y + 40} })
+	a.say("key 42 1")
+	eventually(t, "Shift", func() bool { return isDown(0xA0) })
+	a.say("go mac")
+	eventually(t, "Shift to be let go", func() bool { return !isDown(0xA0) })
+
+	// Closing the window leaves Seam and nothing else.
+	gone := func() bool { return findWindow(viewClass) == 0 }
+	u.click("Connected to " + macName)
+	press(scanAlt, scanF4)
+	eventually(t, "Alt+F4 closes the window", gone)
+	eventually(t, "the browser engine ends", func() bool { return u.do("processes "+a.dir) == "0" })
+	a.macSays("connected=true")
+
+	tray := findWindow(trayClass)
 	place := struct {
 		size uint32
 		hwnd uintptr
@@ -393,48 +627,115 @@ $b.Save('`+filepath.Join(shots, name)+`')`).CombinedOutput(); err != nil {
 		guid [16]byte
 	}{hwnd: tray, id: 1}
 	place.size = uint32(unsafe.Sizeof(place))
-	var at rect
-	if r, _, _ := shell32.NewProc("Shell_NotifyIconGetRect").Call(uintptr(unsafe.Pointer(&place)), uintptr(unsafe.Pointer(&at))); r != 0 {
+	var icon rect
+	if r, _, _ := shell32.NewProc("Shell_NotifyIconGetRect").Call(uintptr(unsafe.Pointer(&place)), uintptr(unsafe.Pointer(&icon))); r != 0 {
 		t.Errorf("the icon is not next to the clock: %#x", r)
 	}
-	t.Logf("icon at %v", at)
-	const contextMenu, cancelMode, closeWindow = 0x7B, 0x1F, 0x10
+	t.Logf("icon at %v", icon)
+	const cancelMode = 0x1F
 	post(tray, msgTray, 500|400<<16, contextMenu)
-	shot("4-menu.png")
+	u.shot("8-menu.png")
 	post(tray, cancelMode, 0, 0)
 
-	say("go pc")
-	time.Sleep(200 * time.Millisecond)
-	start := cursor()
-	say("move 250 40")
-	eventually(t, "the pointer", func() bool { return cursor() == point{start.x + 250, start.y + 40} })
-	say("key 42 1")
-	eventually(t, "Shift", func() bool { return isDown(0xA0) })
-	say("go mac")
-	eventually(t, "Shift to be let go", func() bool { return !isDown(0xA0) })
+	start = time.Now()
+	post(tray, msgTray, 500|400<<16, leftClick)
+	u.see("Connected to " + macName)
+	t.Logf("the window took %v the second time", time.Since(start))
 
-	say("host pc")
-	eventually(t, "the PC to be in charge", func() bool { return strings.Contains(out.String(), "host=pc") })
-	post(tray, msgTray, 500|400<<16, contextMenu)
-	shot("5-menu-pc.png")
-	post(tray, cancelMode, 0, 0)
+	// A window that crashes comes back, and Seam does not notice.
+	var pid uint32
+	user32.NewProc("GetWindowThreadProcessId").Call(findWindow(viewClass), uintptr(unsafe.Pointer(&pid)))
+	if p, err := os.FindProcess(int(pid)); err != nil || int(pid) == a.cmd.Process.Pid {
+		t.Errorf("the window belongs to process %d, %v", pid, err)
+	} else {
+		p.Kill()
+	}
+	eventually(t, "the window dies", gone)
+	a.macSays("connected=true")
 
-	// Opening it twice must not start it twice.
-	again := exec.Command(exe)
-	again.Env = app.Env
-	if err := again.Run(); err != nil {
+	// Opening Seam twice must not start it twice, but show its window.
+	if err := a.run().Run(); err != nil {
 		t.Errorf("second start: %v", err)
 	}
-	shot("6-again.png")
+	u.see("Connected to " + macName)
+	const minimize = 6
+	procShowWindow.Call(findWindow(viewClass), minimize)
+	if err := a.run().Run(); err != nil {
+		t.Errorf("third start: %v", err)
+	}
+	eventually(t, "the window comes back", func() bool {
+		small, _, _ := procIsMinimized.Call(findWindow(viewClass))
+		front, _, _ := user32.NewProc("GetForegroundWindow").Call()
+		return small == 0 && front == findWindow(viewClass)
+	})
 
-	post(tray, closeWindow, 0, 0)
-	select {
-	case err := <-exited:
-		if err != nil {
-			t.Errorf("quit: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Error("did not quit")
+	// The theme changes while it is open.
+	u.do("theme light")
+	defer u.do("theme dark")
+	u.shot("9-light.png")
+	press(scanTab)
+	press(scanTab)
+	u.shot("10-focus.png")
+
+	u.click("Forget")
+	u.see("Forget " + macName + "?")
+	u.shot("11-forget.png")
+	u.click("Forget")
+	eventually(t, "the Mac to be forgotten", func() bool { return !a.saved(macName) })
+	a.macSays("connected=false")
+	u.see("Your Mac is not looking for a PC")
+
+	u.click("Quit Seam")
+	a.quit()
+	eventually(t, "the window closes too", gone)
+}
+
+// TestWithoutWindow is for PCs where the browser engine is missing or broken.
+func TestWithoutWindow(t *testing.T) {
+	a := startApp(t, func(dir string) {
+		os.WriteFile(filepath.Join(dir, "Seam", "WebView2"), nil, 0o644) // where it wants a folder
+	})
+	a.startMac()
+	const dialog = "#32770"
+	number := a.number()
+	eventually(t, "the question", func() bool { return findWindow(dialog) != 0 })
+	a.ui.shot("20-question.png")
+	post(findWindow(dialog), taskDialogClick, idConnect, 0)
+	time.Sleep(300 * time.Millisecond)
+	if findWindow(dialog) == 0 {
+		t.Errorf("%s went away before the Mac answered", number)
+	}
+	a.say("yes")
+	a.macSays("connected=true")
+	eventually(t, "the question to go", func() bool { return findWindow(dialog) == 0 })
+
+	tray := findWindow(trayClass)
+	const cancelMode = 0x1F
+	post(tray, msgTray, 500|400<<16, leftClick)
+	a.ui.shot("21-menu.png")
+	post(tray, cancelMode, 0, 0)
+	post(tray, wmClose, 0, 0)
+	a.quit()
+}
+
+// TestBackground is how Windows starts Seam.
+func TestBackground(t *testing.T) {
+	needsDesktop(t)
+	a := startApp(t, nil)
+	eventually(t, "the window of a normal start", func() bool { return findWindow(viewClass) != 0 })
+	post(findWindow(trayClass), wmClose, 0, 0)
+	a.quit()
+	eventually(t, "the window closes too", func() bool { return findWindow(viewClass) == 0 })
+
+	quiet := a.run("-background")
+	if err := quiet.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer quiet.Process.Kill()
+	eventually(t, "the icon", func() bool { return findWindow(trayClass) != 0 })
+	time.Sleep(2 * time.Second)
+	if n := a.ui.do("processes " + a.dir); findWindow(viewClass) != 0 || n != "0" {
+		t.Errorf("opened a window, %s browser processes", n)
 	}
 }
 

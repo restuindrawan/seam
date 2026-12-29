@@ -1,11 +1,15 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows/registry"
 
 	"seam/internal/config"
 	"seam/internal/engine"
@@ -21,6 +25,7 @@ var (
 	procDestroyMenu      = user32.NewProc("DestroyMenu")
 	procAppendMenu       = user32.NewProc("AppendMenuW")
 	procCheckRadioItem   = user32.NewProc("CheckMenuRadioItem")
+	procSetDefaultItem   = user32.NewProc("SetMenuDefaultItem")
 	procTrackPopupMenu   = user32.NewProc("TrackPopupMenuEx")
 	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
 	procGetProcAddress   = kernel32.NewProc("GetProcAddress")
@@ -33,6 +38,7 @@ const (
 	msgTray    = wmApp + iota // from the icon
 	msgChanged                // engine.State may be different
 	msgAgain                  // seam.exe was opened while already running
+	msgLater                  // there is something in tray.queue
 )
 
 // tray is the icon next to the clock and its menu. Everything runs on the main
@@ -43,12 +49,35 @@ type tray struct {
 	icon struct{ on, off, large uintptr }
 
 	last     engine.State
-	question *question
-	welcome  bool   // say so once connected
-	signOut  func() // Windows ends the program right after this
+	panel    panel
+	asked    string    // the number of the last question
+	question *question // while it is asked without the window
+	welcome  bool      // say so once connected
+	signOut  func()    // Windows ends the program right after this
+
+	mu    sync.Mutex
+	queue []func()
 }
 
 var theTray tray
+
+// later runs f on the main thread.
+func (t *tray) later(f func()) {
+	t.mu.Lock()
+	t.queue = append(t.queue, f)
+	t.mu.Unlock()
+	post(t.hwnd, msgLater, 0, 0)
+}
+
+func (t *tray) runQueue() {
+	t.mu.Lock()
+	q := t.queue
+	t.queue = nil
+	t.mu.Unlock()
+	for _, f := range q {
+		f()
+	}
+}
 
 func registerMessage(name string) (uint32, error) {
 	r, _, err := procRegisterMessage.Call(uintptr(unsafe.Pointer(wide(name))))
@@ -95,15 +124,26 @@ func trayMessage(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	t := &theTray
 	switch msg {
 	case msgTray:
-		const selected, keySelected, contextMenu = wmUser, wmUser + 1, 0x7B
-		switch uint16(lParam) {
-		case selected, keySelected, contextMenu:
+		const selected, keySelected, notificationClicked, contextMenu = wmUser, wmUser + 1, wmUser + 5, 0x7B
+		event := uint16(lParam)
+		if t.panel.broken && (event == selected || event == keySelected) {
+			event = contextMenu
+		}
+		switch event {
+		case selected, keySelected, notificationClicked:
+			t.open()
+		case contextMenu:
 			t.menu(int32(int16(wParam)), int32(int16(wParam>>16)))
 		}
 	case msgChanged:
 		t.refresh()
+	case msgLater:
+		t.runQueue()
 	case msgAgain:
-		t.notify("Seam is already running", "Click its icon next to the clock.")
+		t.open()
+	case wmDevices: // something was plugged in or out
+		t.refresh()
+		return passOn(hwnd, msg, wParam, lParam)
 	case msgTaskbarCreated: // Explorer restarted
 		t.addIcon()
 	case wmEndSession:
@@ -215,13 +255,16 @@ func (t *tray) refresh() {
 		q.close()
 		t.question = nil
 	}
-	if p := s.Prompt; p != nil && t.question == nil {
-		number := p.Number
-		t.question = &question{name: p.Name, number: number, answer: func(yes bool) { t.eng.Answer(number, yes) }}
-		t.welcome = true
-		go t.question.show()
+	if p := s.Prompt; p != nil && p.Number != t.asked {
+		t.asked, t.welcome = p.Number, true
+		t.ask(p)
 	}
+	t.tellPanel()
 
+	if t.panel.process != nil { // it says all of this
+		t.welcome = t.welcome && !s.Connected
+		return
+	}
 	if s.Connected && t.welcome {
 		t.welcome = false
 		t.notify("Connected to "+s.Peer, "Push the pointer past the edge between the two screens to cross.")
@@ -236,10 +279,22 @@ func (t *tray) refresh() {
 	}
 }
 
+// ask shows the number to compare.
+func (t *tray) ask(p *engine.Prompt) {
+	if !t.panel.broken {
+		t.open()
+		return
+	}
+	number := p.Number
+	t.question = &question{name: p.Name, number: number, answer: func(yes bool) { t.eng.Answer(number, yes) }}
+	go t.question.show()
+}
+
 // ---- Menu
 
 const (
-	menuFromMac = iota + 1
+	menuOpen = iota + 1
+	menuFromMac
 	menuFromPC
 	menuClipboard
 	menuStartup
@@ -249,6 +304,7 @@ const (
 	menuMice = 100
 )
 
+// menu has what is needed most, or everything if the window cannot be shown.
 func (t *tray) menu(x, y int32) {
 	const grayed, checked, popup, separator = 0x1, 0x8, 0x10, 0x800
 	newMenu := func() uintptr { h, _, _ := procCreatePopupMenu.Call(); return h }
@@ -266,8 +322,14 @@ func (t *tray) menu(x, y int32) {
 	s := t.eng.State()
 	m := newMenu()
 	defer procDestroyMenu.Call(m) // and its submenus
-	line := status(s)
-	add(m, grayed, 0, strings.ToUpper(line[:1])+line[1:])
+	everything := t.panel.broken
+	if everything {
+		line := status(s)
+		add(m, grayed, 0, strings.ToUpper(line[:1])+line[1:])
+	} else {
+		add(m, 0, menuOpen, "Open Seam")
+		procSetDefaultItem.Call(m, menuOpen, 0)
+	}
 	add(m, separator, 0, "")
 
 	// The Mac keeps these settings, so they need a connection.
@@ -279,7 +341,7 @@ func (t *tray) menu(x, y int32) {
 		inUse = menuFromPC
 	}
 	procCheckRadioItem.Call(m, menuFromMac, menuFromPC, inUse, 0)
-	if s.Host == config.PC && len(s.Devices) > 0 {
+	if everything && s.Host == config.PC && len(s.Devices) > 0 {
 		mice := newMenu()
 		for i, d := range s.Devices {
 			add(mice, when(d.Shared, checked), menuMice+uintptr(i), d.Name)
@@ -287,16 +349,18 @@ func (t *tray) menu(x, y int32) {
 		add(m, popup, mice, "Mice that can cross to the Mac")
 	}
 	add(m, separator, 0, "")
-	add(m, offline|when(s.Clipboard, checked), menuClipboard, "Share copy and paste")
 	startup := startsWithWindows()
-	add(m, when(startup, checked), menuStartup, "Start with Windows")
-	add(m, separator, 0, "")
-	if len(s.Peers) > 0 {
-		add(m, 0, menuSearch, "Connect to a different Mac")
-	} else {
-		add(m, 0, menuSearch, "Look for the Mac again")
+	if everything {
+		add(m, offline|when(s.Clipboard, checked), menuClipboard, "Share copy and paste")
+		add(m, when(startup, checked), menuStartup, "Start with Windows")
+		add(m, separator, 0, "")
+		if len(s.Peers) > 0 {
+			add(m, 0, menuSearch, "Connect to a different Mac")
+		} else {
+			add(m, 0, menuSearch, "Look for the Mac again")
+		}
+		add(m, 0, menuLog, "Show log")
 	}
-	add(m, 0, menuLog, "Show log")
 	add(m, 0, menuQuit, "Quit Seam")
 
 	// Without the first line the menu would not close on a click elsewhere, and
@@ -308,6 +372,8 @@ func (t *tray) menu(x, y int32) {
 
 	switch choice {
 	case 0:
+	case menuOpen:
+		t.open()
 	case menuFromMac:
 		t.eng.SetHost(config.Mac)
 	case menuFromPC:
@@ -315,14 +381,11 @@ func (t *tray) menu(x, y int32) {
 	case menuClipboard:
 		t.eng.SetClipboard(!s.Clipboard)
 	case menuStartup:
-		if err := startWithWindows(!startup); err != nil {
-			log.Printf("start with Windows: %v", err)
-			t.notify("That did not work", err.Error())
-		}
+		t.setStartup(!startup)
 	case menuSearch:
 		t.eng.Rescan(len(s.Peers) > 0)
 	case menuLog:
-		procShellExecute.Call(0, uintptr(unsafe.Pointer(wide("open"))), uintptr(unsafe.Pointer(wide(logPath()))), 0, 0, 1)
+		shellOpen(logPath())
 	case menuQuit:
 		procDestroyWindow.Call(t.hwnd)
 	default:
@@ -334,41 +397,43 @@ func (t *tray) menu(x, y int32) {
 
 // ---- Start with Windows
 
-var (
-	advapi32       = syscall.NewLazyDLL("advapi32.dll")
-	procSetValue   = advapi32.NewProc("RegSetKeyValueW")
-	procDeleteName = advapi32.NewProc("RegDeleteKeyValueW")
-	procGetValue   = advapi32.NewProc("RegGetValueW")
+const (
+	runKey  = `Software\Microsoft\Windows\CurrentVersion\Run`
+	runName = "Seam"
 )
 
-const (
-	currentUser = uintptr(syscall.HKEY_CURRENT_USER)
-	runKey      = `Software\Microsoft\Windows\CurrentVersion\Run`
-	runName     = "Seam"
-)
+func (t *tray) setStartup(on bool) {
+	if err := startWithWindows(on); err != nil {
+		log.Printf("start with Windows: %v", err)
+		t.notify("That did not work", err.Error())
+	}
+}
 
 func startsWithWindows() bool {
-	const text = 0x2
-	r, _, _ := procGetValue.Call(currentUser, uintptr(unsafe.Pointer(wide(runKey))), uintptr(unsafe.Pointer(wide(runName))), text, 0, 0, 0)
-	return r == 0
+	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	_, _, err = k.GetStringValue(runName)
+	return err == nil
 }
 
 func startWithWindows(on bool) error {
-	key, name := uintptr(unsafe.Pointer(wide(runKey))), uintptr(unsafe.Pointer(wide(runName)))
-	var r uintptr
-	if on {
-		exe, err := os.Executable()
-		if err != nil {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if !on {
+		if err := k.DeleteValue(runName); !errors.Is(err, registry.ErrNotExist) {
 			return err
 		}
-		v := syscall.StringToUTF16(`"` + exe + `"`)
-		const text = 1
-		r, _, _ = procSetValue.Call(currentUser, key, name, text, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)*2))
-	} else {
-		r, _, _ = procDeleteName.Call(currentUser, key, name)
+		return nil
 	}
-	if r != 0 {
-		return syscall.Errno(r)
+	exe, err := os.Executable()
+	if err != nil {
+		return err
 	}
-	return nil
+	return k.SetStringValue(runName, `"`+exe+`" -background`)
 }

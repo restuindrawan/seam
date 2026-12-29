@@ -28,10 +28,11 @@ jobs:
         env:
           SEAM_TEST_DESKTOP: 1
         run: |
-          # Dark, to see whether the menu follows.
+          # Dark first; the test switches to light later. More room is for the pictures.
           reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' //v AppsUseLightTheme //t REG_DWORD //d 0 //f
+          powershell -NoProfile -Command 'Set-DisplayResolution -Width 1920 -Height 1080 -Force' || true
           export SEAM_EXE="$(cygpath -w "$PWD/dist/seam.exe")" SEAM_SIM="$(cygpath -w "$PWD/dist/seam-sim.exe")" SEAM_SHOTS="$(cygpath -w "$PWD/shots")"
-          go test -v -count=1 -timeout 3m ./cmd/seam-win
+          go test -v -count=1 -timeout 5m ./cmd/seam-win
       - uses: actions/upload-artifact@v4
         if: always()
         with:

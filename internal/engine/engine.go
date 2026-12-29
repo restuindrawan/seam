@@ -405,9 +405,10 @@ type State struct {
 	Pointer   config.Host `json:"pointer"` // where the pointer is
 	Problem   Problem     `json:"problem"`
 
-	Prompt *Prompt    `json:"prompt"`
-	Open   bool       `json:"open"` // Mac: new PCs may ask to pair
-	Peers  []PeerInfo `json:"peers"`
+	Prompt  *Prompt    `json:"prompt"`
+	Open    bool       `json:"open"` // Mac: new PCs may ask to pair. PC: looking for a new Mac
+	Peers   []PeerInfo `json:"peers"`
+	Address string     `json:"address"` // PC: where the Mac is, if someone said so
 
 	Devices      []DeviceInfo `json:"devices"`
 	Clipboard    bool         `json:"clipboard"`
@@ -446,7 +447,7 @@ func (e *Engine) State() State {
 		Problem: e.problem, Open: open, Clipboard: e.cfg.ShareClipboard,
 		PointerSpeed: e.cfg.PointerSpeed, ScrollSpeed: e.cfg.ScrollSpeed,
 		Command: e.cfg.Command, Option: e.cfg.Option, Control: e.cfg.Control,
-		Peers: []PeerInfo{}, Devices: []DeviceInfo{},
+		Peers: []PeerInfo{}, Address: e.cfg.MacAddress, Devices: []DeviceInfo{},
 	}
 	if away || e.cfg.Host != e.side && e.visiting {
 		s.Pointer = other(e.cfg.Host)
