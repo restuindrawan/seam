@@ -317,11 +317,15 @@ func asPerson(c *exec.Cmd) (done func(), err error) {
 	if !isAdmin() {
 		return func() {}, nil
 	}
-	var pid uint32
-	win.GetWindowThreadProcessId(win.GetShellWindow(), &pid)
+	var explorer uint32
+	win.GetWindowThreadProcessId(win.GetShellWindow(), &explorer)
+	return asChildOf(explorer, c)
+}
+
+func asChildOf(pid uint32, c *exec.Cmd) (done func(), err error) {
 	h, err := win.OpenProcess(win.PROCESS_CREATE_PROCESS|win.PROCESS_DUP_HANDLE, false, pid)
 	if err != nil {
-		return func() {}, fmt.Errorf("explorer: %w", err)
+		return func() {}, fmt.Errorf("parent process: %w", err)
 	}
 	c.SysProcAttr = &syscall.SysProcAttr{ParentProcess: syscall.Handle(h)}
 	return func() { win.CloseHandle(h) }, nil

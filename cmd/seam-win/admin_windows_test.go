@@ -140,6 +140,35 @@ func (a *app) pair() {
 	a.macSays("connected=true")
 }
 
+// TestLeavingRightsBehind stands in for Explorer with a program that has normal
+// rights, and checks that its children do too and can still be talked to.
+func TestLeavingRightsBehind(t *testing.T) {
+	needsDesktop(t)
+	parent := exec.Command("ping", "-n", "30", "127.0.0.1")
+	parent.SysProcAttr = &syscall.SysProcAttr{Token: normalToken(t)}
+	if err := parent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Process.Kill()
+	const normal, administrator = "S-1-16-8192", "S-1-16-12288"
+	for _, c := range []struct {
+		pid  int
+		want string
+	}{{0, administrator}, {parent.Process.Pid, normal}} {
+		who := exec.Command("whoami", "/groups")
+		if c.pid != 0 {
+			done, err := asChildOf(uint32(c.pid), who)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer done()
+		}
+		if out, err := who.CombinedOutput(); err != nil || !strings.Contains(string(out), c.want) {
+			t.Errorf("wanted %s, got %v\n%s", c.want, err, out)
+		}
+	}
+}
+
 const adminSwitch = "Control apps that run as administrator"
 
 // TestNormalRights shows what happens without administrator rights: programs

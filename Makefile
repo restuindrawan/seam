@@ -1,4 +1,4 @@
-VERSION := 0.2.0
+VERSION := 0.2.1
 APP := dist/Seam.app
 MACOS := 14.0
 
