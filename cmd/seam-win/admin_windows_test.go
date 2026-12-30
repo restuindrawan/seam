@@ -155,7 +155,7 @@ func TestLeavingRightsBehind(t *testing.T) {
 		pid  int
 		want string
 	}{{0, administrator}, {parent.Process.Pid, normal}} {
-		who := exec.Command("whoami", "/groups")
+		who := exec.Command(os.Getenv("SystemRoot")+`\System32\whoami.exe`, "/groups") // Git has another one
 		if c.pid != 0 {
 			done, err := asChildOf(uint32(c.pid), who)
 			if err != nil {
