@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +55,10 @@ func normalToken(t *testing.T) syscall.Token {
 func process(hwnd uintptr) (path string, level uint32) {
 	var pid uint32
 	win.GetWindowThreadProcessId(win.HWND(hwnd), &pid)
+	return describe(pid)
+}
+
+func describe(pid uint32) (path string, level uint32) {
 	h, err := win.OpenProcess(win.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return err.Error(), 0
@@ -150,21 +155,32 @@ func TestLeavingRightsBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer parent.Process.Kill()
-	const normal, administrator = "S-1-16-8192", "S-1-16-12288"
 	for _, c := range []struct {
 		pid  int
-		want string
-	}{{0, administrator}, {parent.Process.Pid, normal}} {
-		who := exec.Command(os.Getenv("SystemRoot")+`\System32\whoami.exe`, "/groups") // Git has another one
+		want uint32
+	}{{0, high}, {parent.Process.Pid, medium}} {
+		child := exec.Command("cmd", "/c", "echo hello& ping -n 30 127.0.0.1 >nul")
 		if c.pid != 0 {
-			done, err := asChildOf(uint32(c.pid), who)
+			done, err := asChildOf(uint32(c.pid), child)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer done()
 		}
-		if out, err := who.CombinedOutput(); err != nil || !strings.Contains(string(out), c.want) {
-			t.Errorf("wanted %s, got %v\n%s", c.want, err, out)
+		out, err := child.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer child.Process.Kill()
+		b := make([]byte, 5)
+		if _, err := io.ReadFull(out, b); err != nil || string(b) != "hello" {
+			t.Errorf("it said %q, %v", b, err)
+		}
+		if _, level := describe(uint32(child.Process.Pid)); level != c.want {
+			t.Errorf("level %#x instead of %#x", level, c.want)
 		}
 	}
 }
