@@ -65,6 +65,9 @@ mouse. They also bring the pointer back if anything seems stuck. If the
 connection drops, it comes back by itself within about four seconds. The pointer
 does not cross while a button is held down.
 
+While you are on the Mac, the PC shows no pointer. It appears again as soon as
+you come back or move the PC's own mouse.
+
 ## Copy and paste
 
 Text and images copied on one computer can be pasted on the other straight away,

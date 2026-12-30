@@ -39,6 +39,13 @@ func newPlatform() *windows {
 
 func (w *windows) Name() string { return w.name }
 
+func (w *windows) Enter() {
+	w.Show()
+	w.injector.Enter()
+}
+
+func (w *windows) Leave() { w.Hide() }
+
 type rect struct{ left, top, right, bottom int32 }
 
 var (

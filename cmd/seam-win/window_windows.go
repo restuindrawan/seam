@@ -37,7 +37,14 @@ const (
 	wmMinMax     = 0x0024
 	wmDisplay    = 0x007E
 	wmInput      = 0x00FF
+	wmTimer      = 0x0113
+	wmMouseMove  = 0x0200
+	wmLeftDown   = 0x0201
+	wmRightDown  = 0x0204
+	wmMiddleDown = 0x0207
+	wmWheel      = 0x020A
 	wmDevices    = 0x0219
+	wmMouseLeave = 0x02A3
 	wmDPI        = 0x02E0
 	wmColors     = 0x0320
 	wmUser       = 0x0400

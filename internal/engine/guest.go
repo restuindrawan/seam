@@ -20,6 +20,7 @@ func (g *guest) handle(m link.Msg) {
 		g.in.Enter()
 	case link.Leave:
 		g.release()
+		g.in.Leave()
 	case link.Move:
 		g.in.Move(max(0, min(m.A, 65535)), max(0, min(m.B, 65535)))
 	case link.Wheel:

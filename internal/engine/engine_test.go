@@ -39,6 +39,7 @@ func (f *fake) Host(on bool)           { f.add("host %v", on) }
 func (f *fake) Capture()               { f.add("capture") }
 func (f *fake) Release(core.Point)     { f.add("release") }
 func (f *fake) Enter()                 { f.add("enter") }
+func (f *fake) Leave()                 { f.add("leave") }
 func (f *fake) Move(x, y int32)        {}
 func (f *fake) Button(b int32, d bool) { f.add("button %d %v", b, d) }
 func (f *fake) Wheel(dx, dy int32)     { f.add("wheel %d %d", dx, dy) }
@@ -123,6 +124,10 @@ func TestPairAndSwitchHosts(t *testing.T) {
 		t.Error("still open to new PCs although one is paired")
 	}
 
+	eventually(t, "PC knows the pointer is on the Mac", func() bool { return pc.has("leave") })
+	if mac.has("leave") {
+		t.Error("the Mac hosts, but thinks its pointer is elsewhere")
+	}
 	eventually(t, "Mac's pointer goes to the PC", func() bool { mac.Switcher().Switch(core.ToPC); return mac.Switcher().Away() })
 	mac.Switcher().Key(0x1E, true, true)
 	eventually(t, "PC gets the key", func() bool { return pc.has("enter") && pc.has("key 0x1e true") })

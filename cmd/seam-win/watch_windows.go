@@ -26,13 +26,20 @@ var (
 	procRegisterRawInput = user32.NewProc("RegisterRawInputDevices")
 	procSetPriority      = kernel32.NewProc("SetThreadPriority")
 	procCurrentThread    = kernel32.NewProc("GetCurrentThread")
+	procSetTimer         = user32.NewProc("SetTimer")
+	procKillTimer        = user32.NewProc("KillTimer")
+	procTrackMouse       = user32.NewProc("TrackMouseEvent")
 )
+
+const hideTimer = 1
 
 const (
 	msgHost    = wmApp + iota // wParam: on
 	msgCapture                // hide and freeze the pointer
 	msgRelease                // wParam, lParam: where to show it
 	msgMask
+	msgHide // make the pointer invisible until it moves
+	msgShow
 )
 
 const (
@@ -69,6 +76,8 @@ type watcher struct {
 	held            map[uint32]bool
 	jumpedFrom      point // where the pointer was before Seam moved it
 	jumped, trapped bool
+	hidden          bool
+	hiddenAt        point
 }
 
 // watch is what the callbacks below belong to; Windows passes them no context.
@@ -107,10 +116,33 @@ func (w *watcher) Release(at core.Point) {
 	post(w.hwnd, msgRelease, uintptr(int(at.X)), uintptr(int(at.Y)))
 }
 
+// Hide and Show are for while the Mac's mouse is used.
+func (w *watcher) Hide() { post(w.hwnd, msgHide, 0, 0) }
+func (w *watcher) Show() { post(w.hwnd, msgShow, 0, 0) }
+
 func watchMessage(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	w := &watch
 	switch msg {
+	case msgHide: // once the last movement has arrived
+		const settled = 30 // ms
+		procSetTimer.Call(hwnd, hideTimer, settled, 0)
+	case wmTimer:
+		procKillTimer.Call(hwnd, hideTimer)
+		w.hide()
+	case msgShow:
+		procKillTimer.Call(hwnd, hideTimer)
+		w.show()
+	case wmMouseMove, wmMouseLeave:
+		if cursor() != w.hiddenAt {
+			w.show() // someone uses this PC's own mouse
+		} else if msg == wmMouseMove {
+			w.trackLeaving()
+		}
+	case wmLeftDown, wmRightDown, wmMiddleDown, wmWheel:
+		w.show()
 	case msgHost:
+		procKillTimer.Call(hwnd, hideTimer)
+		w.show()
 		w.unhook()
 		if wParam != 0 {
 			w.hook()
@@ -208,6 +240,40 @@ func (w *watcher) trap() {
 	const topmost, noActivate, show = ^uintptr(0), 0x10, 0x40
 	procSetWindowPos.Call(w.hwnd, topmost, uintptr(c.x-half), uintptr(c.y-half), 2*half, 2*half, noActivate|show)
 	w.jump(c)
+}
+
+// hide makes the pointer invisible where it is, with the same window, but so
+// small that any movement leaves it. Then the pointer shows again by itself.
+func (w *watcher) hide() {
+	if w.mouseHook != 0 {
+		return // this PC's own mouse is the one in use
+	}
+	c := cursor()
+	const topmost, noActivate, show = ^uintptr(0), 0x10, 0x40
+	procSetWindowPos.Call(w.hwnd, topmost, uintptr(c.x-1), uintptr(c.y-1), 3, 3, noActivate|show)
+	w.hidden, w.hiddenAt = true, c
+	procSetCursorPos.Call(uintptr(c.x), uintptr(c.y)) // makes Windows look what is under it
+}
+
+// trackLeaving asks for one wmMouseLeave. Windows only takes that from a window
+// that already has the pointer, so not from hide.
+func (w *watcher) trackLeaving() {
+	const leave = 2
+	track := struct {
+		size, flags uint32
+		hwnd        uintptr
+		hover       uint32
+	}{flags: leave, hwnd: w.hwnd}
+	track.size = uint32(unsafe.Sizeof(track))
+	procTrackMouse.Call(uintptr(unsafe.Pointer(&track)))
+}
+
+func (w *watcher) show() {
+	if w.hidden {
+		w.hidden = false
+		const hide = 0
+		procShowWindow.Call(w.hwnd, hide)
+	}
 }
 
 func (w *watcher) jump(to point) {

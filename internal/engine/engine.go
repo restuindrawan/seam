@@ -32,7 +32,8 @@ type Platform interface {
 
 // Injector performs input that comes from the other computer.
 type Injector interface {
-	Enter()
+	Enter()          // the pointer arrives
+	Leave()          // it is on the other computer
 	Move(x, y int32) // 0..65535 across all displays
 	Button(b int32, down bool)
 	Wheel(dx, dy int32) // 120 is one notch
@@ -203,6 +204,9 @@ func (e *Engine) run(c *link.Conn, peer config.Peer) {
 	c.Send(screen(e.plat.Displays()))
 	log.Printf("connected to %s at %s", peer.Name, c.RemoteAddr())
 	e.touch()
+	if !e.hosting() {
+		e.plat.Leave()
+	}
 
 	held := newGuest(e.plat)
 	defer func() {
@@ -228,10 +232,13 @@ func (e *Engine) run(c *link.Conn, peer config.Peer) {
 		case link.Screen:
 			e.sw.SetThereScreen(m.A, m.B)
 		case link.Set:
+			hosted := e.hosting()
 			e.receiveSetting(link.Setting(m.A), m.B)
 			if e.hosting() {
 				held.release()
 				e.setVisiting(false)
+			} else if hosted {
+				e.plat.Leave()
 			}
 		default:
 			if !e.hosting() {

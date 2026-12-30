@@ -137,6 +137,8 @@ func (m *mac) Enter() {
 	m.in.caps = C.mac_caps_lock() != 0
 }
 
+func (m *mac) Leave() {}
+
 func (m *mac) Move(x, y int32) {
 	b := core.Bounds(m.Displays())
 	p := core.Point{X: b.X + math.Floor(float64(x)*b.W/65536), Y: b.Y + math.Floor(float64(y)*b.H/65536)}

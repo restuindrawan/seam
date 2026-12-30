@@ -27,6 +27,7 @@ func (sim) Host(on bool)             { log.Printf("host %v", on) }
 func (sim) Capture()                 { log.Print("capture") }
 func (sim) Release(at core.Point)    { log.Printf("release %.0f,%.0f", at.X, at.Y) }
 func (sim) Enter()                   { log.Print("enter") }
+func (sim) Leave()                   { log.Print("leave") }
 func (sim) Move(x, y int32)          { log.Printf("move %d,%d", x*1720/65536, y*1440/65536) }
 func (sim) Button(b int32, d bool)   { log.Printf("button %d down=%v", b, d) }
 func (sim) Wheel(dx, dy int32)       { log.Printf("wheel %d,%d", dx, dy) }

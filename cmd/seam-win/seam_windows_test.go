@@ -41,6 +41,18 @@ func isDown(vk uintptr) bool {
 	return r&0x8000 != 0
 }
 
+// hidden reports whether the pointer has no shape.
+func hidden() bool {
+	var info struct {
+		size, flags uint32
+		cursor      uintptr
+		at          point
+	}
+	info.size = uint32(unsafe.Sizeof(info))
+	user32.NewProc("GetCursorInfo").Call(uintptr(unsafe.Pointer(&info)))
+	return info.cursor == 0
+}
+
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
@@ -154,18 +166,8 @@ func TestHost(t *testing.T) {
 	if c := cursor(); c != middle {
 		t.Errorf("pointer waits at %v, not %v", c, middle)
 	}
-	var info struct {
-		size, flags uint32
-		cursor      uintptr
-		at          point
-	}
-	info.size = uint32(unsafe.Sizeof(info))
-	hidden := func() bool {
-		user32.NewProc("GetCursorInfo").Call(uintptr(unsafe.Pointer(&info)))
-		return info.cursor == 0
-	}
 	if !hidden() {
-		t.Errorf("the pointer is still visible: %+v", info)
+		t.Error("the pointer is still visible")
 	}
 
 	// A new screen size moves the pointer out from under the window hiding it.
@@ -614,6 +616,45 @@ func TestApp(t *testing.T) {
 	eventually(t, "Shift", func() bool { return isDown(0xA0) })
 	a.say("go mac")
 	eventually(t, "Shift to be let go", func() bool { return !isDown(0xA0) })
+
+	// Meanwhile the pointer is invisible here, until it is used.
+	stays := func(what string, want bool) {
+		t.Helper()
+		eventually(t, what, func() bool { return hidden() == want })
+		time.Sleep(300 * time.Millisecond)
+		if hidden() != want {
+			t.Errorf("only for a moment: %s", what)
+		}
+	}
+	at = cursor()
+	stays("the pointer to hide", true)
+	if c := cursor(); c != at {
+		t.Errorf("hiding moved the pointer from %v to %v", at, c)
+	}
+	for what, use := range map[string]func(){
+		"one step":  func() { procSetCursorPos.Call(uintptr(at.x+1), uintptr(at.y)) },
+		"far":       func() { sendMouse(mouseMove, 0, 200, 0) },
+		"the wheel": func() { sendMouse(mouseWheel, 120, 0, 0) },
+		"the Mac":   func() { a.say("go pc") },
+	} {
+		use()
+		stays("the pointer to show after "+what, false)
+		a.say("go pc")
+		time.Sleep(100 * time.Millisecond)
+		a.say("go mac")
+		stays("the pointer to hide after "+what, true)
+		at = cursor()
+	}
+	a.say("go pc")
+	a.say("move 200 3000")
+	time.Sleep(100 * time.Millisecond)
+	a.say("go mac")
+	stays("the pointer to hide over the taskbar", true)
+	t.Logf("pointer at %v of %d", cursor(), metric(1))
+	a.say("host pc")
+	stays("the pointer to show when this PC's mouse is used", false)
+	a.say("host mac")
+	stays("the pointer to hide again", true)
 
 	// Closing the window leaves Seam and nothing else.
 	gone := func() bool { return findWindow(viewClass) == 0 }
