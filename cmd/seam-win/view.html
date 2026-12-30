@@ -245,6 +245,13 @@ dialog .buttons button { flex: 1; min-width: 0; }
         <input type="checkbox" role="switch" id="startup" aria-labelledby="startup-name" aria-describedby="startup-about">
       </label>
     </div>
+    <div class="card">
+      <label class="row">
+        <span class="icon" aria-hidden="true">&#xE7EF;</span>
+        <span class="name"><span id="admin-name">Control apps that run as administrator</span><span class="small" id="admin-about"></span></span>
+        <input type="checkbox" role="switch" id="admin" aria-labelledby="admin-name" aria-describedby="admin-about">
+      </label>
+    </div>
     <div class="card" id="shortcuts">
       <div class="row wrap">
         <span class="icon" aria-hidden="true">&#xEDA7;</span>
@@ -383,6 +390,9 @@ function show(v) {
   slider($("scrollSpeed"), v.scrollSpeed);
   $("clipboard").checked = v.clipboard;
   $("startup").checked = v.startup;
+  $("admin").checked = v.admin;
+  text("admin-about", v.admin ? "Such as Task Manager. When Windows itself asks for permission, use this PC’s own mouse or keyboard."
+    : "Such as Task Manager. Windows asks you once. Answer with this PC’s own mouse or keyboard, since Seam cannot reach that question.");
 
   text("peer-name", mac);
   text("peer-state", v.connected ? "Connected" : "Not connected");
@@ -475,6 +485,7 @@ $("pair").onclose = () => view.prompt && pair(view.prompt); // only the answer e
 for (const r of document.querySelectorAll("[name=host]")) r.onchange = () => send("host", r.value);
 $("clipboard").onchange = e => send("clipboard", e.target.checked);
 $("startup").onchange = e => send("startup", e.target.checked);
+$("admin").onchange = e => send("admin", e.target.checked);
 $("act").onclick = () => send(action);
 $("other").onclick = () => send("another");
 $("log").onclick = () => send("log");

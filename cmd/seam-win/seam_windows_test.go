@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -319,6 +320,7 @@ type app struct {
 	*testing.T
 	exe, dir string
 	env      []string
+	token    syscall.Token // to run with, if not that of the test
 	cmd      *exec.Cmd
 	exited   chan error
 	mac      safeBuffer // what the Mac prints
@@ -328,7 +330,7 @@ type app struct {
 
 const macName = "Test Mac mini"
 
-func startApp(t *testing.T, prepare func(dir string)) *app {
+func startApp(t *testing.T, prepare func(*app)) *app {
 	needsDesktop(t)
 	a := &app{T: t, exe: os.Getenv("SEAM_EXE"), exited: make(chan error, 1)}
 	if a.exe == "" {
@@ -336,12 +338,13 @@ func startApp(t *testing.T, prepare func(dir string)) *app {
 	}
 	a.dir, _ = os.MkdirTemp("", "seam") // the browser engine holds on to files too long for t.TempDir
 	a.env = append(os.Environ(), "APPDATA="+a.dir, "LOCALAPPDATA="+a.dir)
+	if prepare != nil {
+		os.MkdirAll(filepath.Join(a.dir, "Seam"), 0o755)
+		prepare(a)
+	}
 	os.MkdirAll(filepath.Join(a.dir, "Seam"), 0o755)
 	cfg, _ := json.Marshal(map[string]any{"port": 47811, "mac_address": "127.0.0.1"})
 	os.WriteFile(a.config(), cfg, 0o644)
-	if prepare != nil {
-		prepare(a.dir)
-	}
 	a.ui.start(t)
 	a.cmd = a.run()
 	if err := a.cmd.Start(); err != nil {
@@ -360,6 +363,7 @@ func (a *app) config() string { return filepath.Join(a.dir, "Seam", "config.json
 func (a *app) run(args ...string) *exec.Cmd {
 	c := exec.Command(a.exe, args...)
 	c.Env = a.env
+	c.SysProcAttr = &syscall.SysProcAttr{Token: a.token}
 	return c
 }
 
@@ -690,8 +694,8 @@ func TestApp(t *testing.T) {
 
 // TestWithoutWindow is for PCs where the browser engine is missing or broken.
 func TestWithoutWindow(t *testing.T) {
-	a := startApp(t, func(dir string) {
-		os.WriteFile(filepath.Join(dir, "Seam", "WebView2"), nil, 0o644) // where it wants a folder
+	a := startApp(t, func(a *app) {
+		os.WriteFile(filepath.Join(a.dir, "Seam", "WebView2"), nil, 0o644) // where it wants a folder
 	})
 	a.startMac()
 	const dialog = "#32770"
@@ -718,8 +722,8 @@ func TestWithoutWindow(t *testing.T) {
 
 // TestWindowHangs is for when the browser engine starts but never gets anywhere.
 func TestWindowHangs(t *testing.T) {
-	a := startApp(t, func(dir string) {
-		data := filepath.Join(dir, "Seam", "WebView2")
+	a := startApp(t, func(a *app) {
+		data := filepath.Join(a.dir, "Seam", "WebView2")
 		os.Mkdir(data, 0o755)
 		os.WriteFile(filepath.Join(data, "EBWebView"), nil, 0o644) // where it wants a folder
 	})

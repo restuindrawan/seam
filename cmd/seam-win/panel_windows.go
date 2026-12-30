@@ -3,12 +3,16 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"time"
 	"unsafe"
+
+	win "golang.org/x/sys/windows"
 
 	"seam/internal/config"
 	"seam/internal/engine"
@@ -33,6 +37,7 @@ type panelState struct {
 	engine.State
 	Version string `json:"version"`
 	Startup bool   `json:"startup"`
+	Admin   bool   `json:"admin"`
 	Front   int    `json:"front"`
 }
 
@@ -74,6 +79,11 @@ func (t *tray) startPanel() error {
 	if err != nil {
 		return err
 	}
+	done, err := asPerson(cmd)
+	defer done()
+	if err != nil {
+		log.Printf("the window runs as administrator too: %v", err)
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -104,7 +114,7 @@ func (t *tray) tellPanel() {
 	if p.process == nil {
 		return
 	}
-	s, err := json.Marshal(panelState{t.eng.State(), version, startsWithWindows(), p.front})
+	s, err := json.Marshal(panelState{t.eng.State(), version, t.startsAtSignIn(), t.task.exists != t.switching, p.front})
 	if err != nil {
 		log.Printf("window: %v", err)
 		return
@@ -171,6 +181,8 @@ func (t *tray) chosen(c choice) {
 		t.eng.SetDevice(c.Value, c.Do == "share")
 	case "startup":
 		t.setStartup(on)
+	case "admin":
+		t.setAdmin(on)
 	case "another":
 		t.eng.Rescan(true)
 	case "search", "stop":
@@ -195,6 +207,19 @@ func (t *tray) chosen(c choice) {
 }
 
 func shellOpen(what string) {
+	if isAdmin() {
+		dir, err := win.GetWindowsDirectory()
+		c := exec.Command(filepath.Join(dir, "explorer.exe"), what)
+		done, e := asPerson(c)
+		defer done()
+		if err = errors.Join(err, e); err == nil {
+			err = c.Start()
+		}
+		if err != nil {
+			log.Printf("open %s: %v", what, err)
+		}
+		return
+	}
 	const normal = 1
 	procShellExecute.Call(0, uintptr(unsafe.Pointer(wide("open"))), uintptr(unsafe.Pointer(wide(what))), 0, 0, normal)
 }

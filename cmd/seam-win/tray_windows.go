@@ -55,6 +55,10 @@ type tray struct {
 	welcome  bool      // say so once connected
 	signOut  func()    // Windows ends the program right after this
 
+	task      task
+	switching bool         // administrator rights are being turned on or off
+	next      func() error // what to do after quitting
+
 	mu    sync.Mutex
 	queue []func()
 }
@@ -98,6 +102,7 @@ func (t *tray) create() (err error) {
 	t.icon.on, t.icon.off, t.icon.large = loadIcon("APP", small), loadIcon("OFF", small), loadIcon("APP", large)
 	allowDarkMenus()
 	t.hwnd, err = newWindow(trayClass, syscall.NewCallback(trayMessage), 0, 0)
+	acceptFromPrograms(t.hwnd, msgTray, msgAgain, msgTaskbarCreated)
 	return err
 }
 
@@ -298,6 +303,7 @@ const (
 	menuFromPC
 	menuClipboard
 	menuStartup
+	menuAdmin
 	menuSearch
 	menuLog
 	menuQuit
@@ -349,10 +355,11 @@ func (t *tray) menu(x, y int32) {
 		add(m, popup, mice, "Mice that can cross to the Mac")
 	}
 	add(m, separator, 0, "")
-	startup := startsWithWindows()
+	startup := t.startsAtSignIn()
 	if everything {
 		add(m, offline|when(s.Clipboard, checked), menuClipboard, "Share copy and paste")
 		add(m, when(startup, checked), menuStartup, "Start with Windows")
+		add(m, when(t.task.exists, checked), menuAdmin, "Control apps that run as administrator")
 		add(m, separator, 0, "")
 		if len(s.Peers) > 0 {
 			add(m, 0, menuSearch, "Connect to a different Mac")
@@ -382,6 +389,8 @@ func (t *tray) menu(x, y int32) {
 		t.eng.SetClipboard(!s.Clipboard)
 	case menuStartup:
 		t.setStartup(!startup)
+	case menuAdmin:
+		t.setAdmin(!t.task.exists)
 	case menuSearch:
 		t.eng.Rescan(len(s.Peers) > 0)
 	case menuLog:
@@ -402,11 +411,70 @@ const (
 	runName = "Seam"
 )
 
+func (t *tray) startsAtSignIn() bool {
+	if t.task.exists {
+		return t.task.atSignIn
+	}
+	return startsWithWindows()
+}
+
 func (t *tray) setStartup(on bool) {
-	if err := startWithWindows(on); err != nil {
+	var err error
+	if t.task.exists {
+		var exe string
+		if exe, err = installedPath(); err == nil {
+			err = saveTask(exe, on)
+		}
+		if err == nil {
+			t.task.atSignIn = on
+		}
+	} else {
+		err = startWithWindows(on)
+	}
+	if err != nil {
 		log.Printf("start with Windows: %v", err)
 		t.notify("That did not work", err.Error())
 	}
+}
+
+// setAdmin turns administrator rights on or off. Seam has to start again for it.
+func (t *tray) setAdmin(on bool) {
+	if on == t.task.exists || t.switching {
+		return
+	}
+	t.switching = true
+	atSignIn, over := t.startsAtSignIn(), t.hwnd
+	if h, _, _ := procFindWindow.Call(uintptr(unsafe.Pointer(wide(viewClass))), 0); h != 0 {
+		over = h
+	}
+	go func() { // Windows' question can stay open for minutes
+		var err error
+		if on {
+			err = allow(over, atSignIn)
+		} else {
+			err = disallow()
+		}
+		t.later(func() {
+			t.switching = false
+			if err != nil {
+				t.tellPanel()
+				if err != errDeclined {
+					log.Printf("administrator rights: %v", err)
+					t.notify("That did not work", err.Error())
+				}
+				return
+			}
+			// Either the task or the Run key starts Seam, not both.
+			if err := startWithWindows(atSignIn && !on); err != nil {
+				log.Printf("start with Windows: %v", err)
+			}
+			t.next = startNormally
+			if on {
+				t.next = func() error { return startTask(true) }
+			}
+			procDestroyWindow.Call(t.hwnd)
+		})
+	}()
 }
 
 func startsWithWindows() bool {
