@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync/atomic"
@@ -243,9 +244,25 @@ func startHelper(session uint32) error {
 
 // ---- In the helper
 
+// helperMain leaves a log next to the program, since the helper has no person
+// whose folder it could use.
+func helperMain() {
+	exe, err := os.Executable()
+	if err == nil {
+		openLog(filepath.Join(filepath.Dir(exe), "helper.log"))
+	}
+	ended := make(chan error)
+	// Not on the first thread: the browser engine's library has prepared that one
+	// for windows, and such a thread cannot change desktops.
+	go func() {
+		runtime.LockOSThread()
+		ended <- help()
+	}()
+	log.Printf("ended: %v", <-ended)
+}
+
 // help performs what comes through the pipe until Seam ends.
 func help() error {
-	runtime.LockOSThread() // each thread has a desktop
 	session, err := ownSession()
 	if err != nil {
 		return err
@@ -253,32 +270,44 @@ func help() error {
 	const hideAccount = win.SECURITY_SQOS_PRESENT | win.SECURITY_IDENTIFICATION
 	h, err := win.CreateFile(pipeName(session), win.GENERIC_READ, 0, nil, win.OPEN_EXISTING, hideAccount, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("pipe: %w", err)
 	}
 	pipe := os.NewFile(uintptr(h), "Seam")
 	defer pipe.Close()
+	log.Print("ready")
 	var desktop uintptr
+	failing := false
 	for {
 		var in input
 		if _, err := io.ReadFull(pipe, in.bytes()); err != nil {
 			return err
 		}
-		if in.perform() == nil {
-			continue
+		err := in.perform()
+		if err != nil {
+			if desktop, err = follow(desktop); err == nil {
+				err = in.perform()
+			}
 		}
-		const everything = 0x02000000 // that is allowed
-		now, _, _ := procOpenInputDesktop.Call(0, 0, everything)
-		if now == 0 {
-			continue
+		if failed := err != nil; failed != failing {
+			failing = failed
+			log.Printf("input: %v", err)
 		}
-		if ok, _, _ := procSetThreadDesktop.Call(now); ok == 0 {
-			procCloseDesktop.Call(now)
-			continue
-		}
-		if desktop != 0 {
-			procCloseDesktop.Call(desktop)
-		}
-		desktop = now
-		in.perform()
 	}
+}
+
+// follow moves this thread from one desktop to the one that is shown now.
+func follow(from uintptr) (to uintptr, err error) {
+	const everything = 0x02000000 // that is allowed
+	to, _, err = procOpenInputDesktop.Call(0, 0, everything)
+	if to == 0 {
+		return from, fmt.Errorf("opening the desktop: %w", err)
+	}
+	if ok, _, err := procSetThreadDesktop.Call(to); ok == 0 {
+		procCloseDesktop.Call(to)
+		return from, fmt.Errorf("changing desktops: %w", err)
+	}
+	if from != 0 {
+		procCloseDesktop.Call(from)
+	}
+	return to, nil
 }

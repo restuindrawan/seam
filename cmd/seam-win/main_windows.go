@@ -42,7 +42,7 @@ func main() {
 		return
 	}
 	if *helper {
-		help()
+		helperMain()
 		return
 	}
 	if *window {
@@ -61,7 +61,7 @@ func main() {
 	if err != nil {
 		fail("Seam could not read its settings.", err)
 	}
-	openLog()
+	openLog(logPath())
 	log.Printf("Seam %s", version)
 	switch *mac {
 	case "":
@@ -167,8 +167,8 @@ func logPath() string {
 	return filepath.Join(dir, "Seam", "seam.log")
 }
 
-func openLog() {
-	f, err := os.Create(logPath())
+func openLog(path string) {
+	f, err := os.Create(path)
 	if err != nil {
 		return
 	}

@@ -296,6 +296,10 @@ func TestAdminRights(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		os.RemoveAll(filepath.Dir(exe))
 	})
+	t.Cleanup(func() {
+		b, _ := os.ReadFile(filepath.Join(filepath.Dir(exe), "helper.log"))
+		t.Logf("Helper:\n%s", b)
+	})
 	a := startApp(t, func(a *app) { // the task uses the person's own settings
 		a.dir, _ = os.UserConfigDir()
 		a.env = os.Environ()
