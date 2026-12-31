@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"unsafe"
 
+	"golang.org/x/sys/windows/svc"
+
 	"seam/internal/config"
 	"seam/internal/engine"
 )
@@ -31,8 +33,18 @@ func main() {
 	window := flag.Bool("window", false, "only show the window; used by Seam itself")
 	setUpFor := flag.String("install", "", "let Seam run as administrator for this user; used by Seam itself")
 	atSignIn := flag.Bool("signin", false, "with -install: also start when the user signs in")
+	service := flag.Bool("service", false, "start a helper; used by Windows")
+	helper := flag.Bool("helper", false, "help Seam with permission prompts; used by Seam itself")
 	flag.Parse()
 
+	if *service {
+		svc.Run(serviceName, starter{})
+		return
+	}
+	if *helper {
+		help()
+		return
+	}
 	if *window {
 		showView()
 		return
@@ -88,6 +100,9 @@ func main() {
 		}
 	}
 	theTray.task = t
+	if t.exists && isAdmin() {
+		go theHelper.keep()
+	}
 	if err := run(cfg, !*background); err != nil {
 		fail("Seam could not start.", err)
 	}

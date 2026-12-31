@@ -87,23 +87,29 @@ These are never shared:
 Everything else you copy is sent as soon as you copy it, not when you paste.
 Windows keeps it in its clipboard history if you have that switched on.
 
-## Task Manager and other administrator programs
+## Task Manager, permission prompts and the lock screen
 
-Sharing stops at these until you turn on **Control apps that run as
-administrator** in Seam's window on the PC. Windows asks for permission once;
-answer with the PC's own mouse or keyboard.
+Sharing stops at these, and at everything else that runs as administrator, until
+you turn on **Control apps that run as administrator** in Seam's window on the
+PC. Windows asks for permission once; answer with the PC's own mouse or keyboard.
+From then on, whoever uses the Mac can also answer such prompts on the PC.
 
 Seam then copies itself to `C:\Program Files\Seam` and starts from there, through
-a task named Seam in Task Scheduler. To update it, quit Seam and open the new
-`seam.exe`; Windows asks once more. Turning the switch off removes the task. You
-can then delete the folder.
+a task named Seam in Task Scheduler. Permission prompts and the lock screen are
+open only to Windows' own system account, so a service named SeamInput starts a
+helper with that account. It does nothing but repeat the Mac's input, and ends
+when Seam does. The lock screen works while you are signed in, not after the PC
+has just started.
+
+To update, quit Seam and open the new `seam.exe`; Windows asks once more. Turning
+the switch off removes the task and the service. You can then delete the folder.
 
 ## Limits
 
-- Windows keeps programs that run as administrator, such as Task Manager, out of
-  reach of other programs. To control those too, see below. The lock screen and
-  Windows' own permission prompts stay out of reach either way, so keep a
-  keyboard or mouse at the PC.
+- Windows keeps programs that run as administrator, its permission prompts and
+  the lock screen out of reach of other programs. To control those too, see
+  above. Signing in after the PC has started, and Ctrl+Alt+Del, stay out of reach
+  either way, so keep a keyboard or mouse at the PC.
 - While a password field is active on the Mac, macOS keeps the keyboard there.
   The menu bar icon turns into a warning; click somewhere else on the Mac.
 - Volume, brightness and other media keys on a Mac keyboard always act on the Mac.

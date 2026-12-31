@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -12,6 +15,7 @@ import (
 	"unsafe"
 
 	win "golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc/mgr"
 )
 
 // normalToken has the rights that programs have on a PC that asks before giving
@@ -110,9 +114,18 @@ func (a *app) reaches(hwnd uintptr) (pointer, keys bool) {
 	a.Helper()
 	var r rect
 	user32.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&r)))
+	pointer, keys = a.arrives(point{(r.left + r.right) / 2, (r.top + r.bottom) / 2})
+	if foreground() != hwnd {
+		a.Errorf("another window came to the front")
+	}
+	return pointer, keys
+}
+
+// arrives is for the desktop of the thread that calls it.
+func (a *app) arrives(at point) (pointer, keys bool) {
 	a.say("go pc")
 	time.Sleep(300 * time.Millisecond)
-	procSetCursorPos.Call(uintptr((r.left+r.right)/2), uintptr((r.top+r.bottom)/2))
+	procSetCursorPos.Call(uintptr(at.x), uintptr(at.y))
 	time.Sleep(100 * time.Millisecond)
 	before := cursor()
 	a.say("move 40 20")
@@ -126,11 +139,56 @@ func (a *app) reaches(hwnd uintptr) (pointer, keys bool) {
 		keys = keys || isDown(0xA0)
 	}
 	a.say("key 42 0")
+	time.Sleep(200 * time.Millisecond)
+	if isDown(0xA0) {
+		a.Error("Shift is stuck")
+	}
 	a.say("go mac")
 	time.Sleep(200 * time.Millisecond)
-	if foreground() != hwnd {
-		a.Errorf("another window came to the front")
+	return pointer, keys
+}
+
+// reachesPrompt is like reaches, on a desktop like the one where Windows asks
+// for permission: only the system account may open it.
+func (a *app) reachesPrompt() (pointer, keys bool) {
+	a.Helper()
+	done := make(chan error)
+	go func() {
+		runtime.LockOSThread() // and never unlock: the thread is of no other use
+		done <- func() error {
+			onlySystem, err := win.SecurityDescriptorFromString("D:P(A;;GA;;;SY)")
+			if err != nil {
+				return err
+			}
+			access := win.SecurityAttributes{SecurityDescriptor: onlySystem}
+			access.Length = uint32(unsafe.Sizeof(access))
+			const everything = 0x01FF
+			d, _, err := user32.NewProc("CreateDesktopW").Call(
+				uintptr(unsafe.Pointer(wide("SeamTest"))), 0, 0, 0, everything, uintptr(unsafe.Pointer(&access)))
+			if d == 0 {
+				return fmt.Errorf("a new desktop: %w", err)
+			}
+			const switchTo = 0x0100
+			before, _, err := procOpenInputDesktop.Call(0, 0, switchTo)
+			if before == 0 {
+				return fmt.Errorf("the desktop: %w", err)
+			}
+			if ok, _, err := procSetThreadDesktop.Call(d); ok == 0 {
+				return fmt.Errorf("going there: %w", err)
+			}
+			show := user32.NewProc("SwitchDesktop")
+			if ok, _, err := show.Call(d); ok == 0 {
+				return fmt.Errorf("showing it: %w", err)
+			}
+			defer show.Call(before)
+			pointer, keys = a.arrives(point{400, 300})
+			return nil
+		}()
+	}()
+	if err := <-done; err != nil {
+		a.Fatal(err)
 	}
+	time.Sleep(300 * time.Millisecond)
 	return pointer, keys
 }
 
@@ -208,6 +266,9 @@ func TestNormalRights(t *testing.T) {
 	if pointer && keys {
 		t.Error("Task Manager can be controlled, so the switch is of no use")
 	}
+	if pointer, keys := a.reachesPrompt(); pointer || keys {
+		t.Errorf("on the desktop for prompts: pointer %v, keys %v; that is no test then", pointer, keys)
+	}
 	a.ui.shot("30-blocked.png")
 	post(findWindow(trayClass), wmClose, 0, 0)
 	a.quit()
@@ -226,7 +287,7 @@ func TestAdminRights(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		exec.Command("taskkill", "/f", "/im", "seam.exe").Run()
-		schtasks("/delete", "/tn", taskName, "/f")
+		disallow()
 		startWithWindows(false)
 		time.Sleep(300 * time.Millisecond)
 		os.RemoveAll(filepath.Dir(exe))
@@ -269,6 +330,19 @@ func TestAdminRights(t *testing.T) {
 		t.Errorf("over Task Manager: pointer %v, keys %v", pointer, keys)
 	}
 	u.shot("32-taskmanager.png")
+	for _, when := range []string{"first", "again"} {
+		a.logged("ready for permission prompts")
+		if pointer, keys := a.reachesPrompt(); !pointer || !keys {
+			t.Errorf("on the desktop for prompts, %s: pointer %v, keys %v", when, pointer, keys)
+		}
+		if pointer, keys := a.reaches(taskManager(t)); !pointer || !keys {
+			t.Errorf("over Task Manager after a prompt, %s: pointer %v, keys %v", when, pointer, keys)
+		}
+	}
+	if n := helpers(t, exe); n != 1 {
+		t.Errorf("%d helpers", n)
+	}
+	a.unlocks()
 
 	// Opened again by a normal program, such as Explorer.
 	a.token = normalToken(t)
@@ -293,6 +367,7 @@ func TestAdminRights(t *testing.T) {
 			}
 			post(findWindow(trayClass), wmClose, 0, 0)
 			eventually(t, "Seam to quit", func() bool { return findWindow(trayClass) == 0 })
+			eventually(t, "the helper to end", func() bool { return helpers(t, exe) == 0 })
 		}
 	}
 
@@ -308,4 +383,98 @@ func TestAdminRights(t *testing.T) {
 	if readTask().exists || !startsWithWindows() {
 		t.Errorf("task %+v, Run key %v", readTask(), startsWithWindows())
 	}
+	if _, err := os.Stat(exe); err != nil {
+		t.Error(err)
+	}
+	if err := withService(func(*mgr.Service) error { return nil }); !errors.Is(err, win.ERROR_SERVICE_DOES_NOT_EXIST) {
+		t.Errorf("the service is still there: %v", err)
+	}
+	eventually(t, "the helper to end", func() bool { return helpers(t, exe) == 0 })
+}
+
+// logged waits for a line in the log.
+func (a *app) logged(what string) {
+	a.Helper()
+	eventually(a.T, "in the log: "+what, func() bool {
+		b, _ := os.ReadFile(filepath.Join(a.dir, "Seam", "seam.log"))
+		return strings.Contains(string(b), what)
+	})
+}
+
+// helpers counts the processes that run with the system account from the
+// installed file.
+func helpers(t *testing.T, exe string) (n int) {
+	t.Helper()
+	const system = 0x4000
+	pids := make([]uint32, 4096)
+	var size uint32
+	if err := win.EnumProcesses(pids, &size); err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range pids[:size/4] {
+		if path, level := describe(pid); strings.EqualFold(path, exe) && level >= system {
+			n++
+		}
+	}
+	return n
+}
+
+// unlocks locks the PC and signs in again with the Mac's keyboard. The lock
+// screen is on the same desktop as the prompts, which GitHub's PCs never show.
+func (a *app) unlocks() {
+	a.Helper()
+	locked := func() bool {
+		d, _, _ := procOpenInputDesktop.Call(0, 0, 0x0100)
+		if d != 0 {
+			procCloseDesktop.Call(d)
+		}
+		return d == 0
+	}
+	const password = "Seam 2026 test"
+	if out, err := exec.Command("net", "user", os.Getenv("USERNAME"), password).CombinedOutput(); err != nil {
+		a.Fatalf("a password: %v, %s", err, out)
+	}
+	exec.Command("reg", "add", `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, "/v", "DisableCAD", "/t", "REG_DWORD", "/d", "1", "/f").Run()
+	if ok, _, err := user32.NewProc("LockWorkStation").Call(); ok == 0 {
+		a.Fatalf("locking: %v", err)
+	}
+	eventually(a.T, "the lock screen", locked)
+	time.Sleep(3 * time.Second)
+	a.say("go pc")
+	tap := func(scan int) {
+		a.say(fmt.Sprintf("key %d 1", scan))
+		a.say(fmt.Sprintf("key %d 0", scan))
+		time.Sleep(50 * time.Millisecond)
+	}
+	const escape, enter, shift = 0x01, 0x1C, 0x2A
+	scans := map[rune]int{'s': 0x1F, 'e': 0x12, 'a': 0x1E, 'm': 0x32, 't': 0x14, ' ': 0x39, '2': 0x03, '0': 0x0B, '6': 0x07}
+	for range 3 {
+		tap(escape)
+		time.Sleep(2 * time.Second)
+		for i, c := range strings.ToLower(password) {
+			if i == 0 {
+				a.say(fmt.Sprintf("key %d 1", shift))
+			}
+			tap(scans[c])
+			if i == 0 {
+				a.say(fmt.Sprintf("key %d 0", shift))
+			}
+		}
+		tap(enter)
+		for range 50 {
+			if time.Sleep(100 * time.Millisecond); !locked() {
+				break
+			}
+		}
+		if !locked() {
+			break
+		}
+		a.Log("still locked")
+	}
+	a.say("go mac")
+	if locked() {
+		a.Fatal("the PC stays locked")
+	}
+	time.Sleep(2 * time.Second)
+	a.ui.shot("33-unlocked.png")
 }

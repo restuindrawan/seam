@@ -81,10 +81,17 @@ type injector struct {
 var refused atomic.Bool // the last input, to say so only once
 
 func send(in *input) {
-	n, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(in)), unsafe.Sizeof(*in))
-	if blocked := n == 0; refused.Swap(blocked) != blocked && blocked {
-		log.Printf("Windows is refusing input (%v). This happens on the lock screen, in permission prompts and over programs that run as administrator.", err)
+	err := in.perform()
+	if blocked := err != nil && !theHelper.repeat(in); refused.Swap(blocked) != blocked && blocked {
+		log.Printf("Windows is refusing input (%v). This happens on the lock screen and in permission prompts.", err)
 	}
+}
+
+func (in *input) perform() error {
+	if n, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(in)), unsafe.Sizeof(*in)); n == 0 {
+		return err
+	}
+	return nil
 }
 
 func sendKey(k keybdInput) {

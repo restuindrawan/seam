@@ -177,6 +177,9 @@ func install(atSignIn bool) error {
 			return err
 		}
 	}
+	if err := addService(exe); err != nil {
+		return err
+	}
 	return saveTask(exe, atSignIn)
 }
 
@@ -304,6 +307,9 @@ func runAsAdmin(over uintptr, exe, args string) error {
 
 // disallow needs administrator rights, which Seam has when this is on.
 func disallow() error {
+	if err := removeService(); err != nil {
+		return err
+	}
 	_, err := schtasks("/delete", "/tn", taskName, "/f")
 	return err
 }

@@ -391,8 +391,8 @@ function show(v) {
   $("clipboard").checked = v.clipboard;
   $("startup").checked = v.startup;
   $("admin").checked = v.admin;
-  text("admin-about", v.admin ? "Such as Task Manager. When Windows itself asks for permission, use this PC’s own mouse or keyboard."
-    : "Such as Task Manager. Windows asks you once. Answer with this PC’s own mouse or keyboard, since Seam cannot reach that question.");
+  text("admin-about", v.admin ? "Such as Task Manager. Also works on the lock screen and when Windows asks for permission."
+    : "Such as Task Manager, and the lock screen. Windows asks you once. Answer with this PC’s own mouse or keyboard, since Seam cannot reach that question.");
 
   text("peer-name", mac);
   text("peer-state", v.connected ? "Connected" : "Not connected");
