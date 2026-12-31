@@ -10,6 +10,14 @@ jobs:
   test:
     runs-on: windows-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include: # each has a desktop of its own
+          - part: rights
+            tests: -run Rights
+          - part: rest
+            tests: -skip Rights
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -32,11 +40,11 @@ jobs:
           reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' //v AppsUseLightTheme //t REG_DWORD //d 0 //f
           powershell -NoProfile -Command 'Set-DisplayResolution -Width 1920 -Height 1080 -Force' || true
           export SEAM_EXE="$(cygpath -w "$PWD/dist/seam.exe")" SEAM_SIM="$(cygpath -w "$PWD/dist/seam-sim.exe")" SEAM_SHOTS="$(cygpath -w "$PWD/shots")"
-          go test -v -count=1 -timeout 5m ./cmd/seam-win
+          go test -v -count=1 -timeout 5m ${{ matrix.tests }} ./cmd/seam-win
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows
+          name: windows-${{ matrix.part }}
           path: |
             shots
             dist/seam.exe

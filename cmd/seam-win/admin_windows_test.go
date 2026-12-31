@@ -148,10 +148,14 @@ func (a *app) arrives(at point) (pointer, keys bool) {
 	return pointer, keys
 }
 
+var prompts int
+
 // reachesPrompt is like reaches, on a desktop like the one where Windows asks
 // for permission: only the system account may open it.
 func (a *app) reachesPrompt() (pointer, keys bool) {
 	a.Helper()
+	prompts++
+	name := fmt.Sprintf("SeamTest%d", prompts) // the last one lives on for a while
 	done := make(chan error)
 	go func() {
 		runtime.LockOSThread() // and never unlock: the thread is of no other use
@@ -164,7 +168,7 @@ func (a *app) reachesPrompt() (pointer, keys bool) {
 			access.Length = uint32(unsafe.Sizeof(access))
 			const everything = 0x01FF
 			d, _, err := user32.NewProc("CreateDesktopW").Call(
-				uintptr(unsafe.Pointer(wide("SeamTest"))), 0, 0, 0, everything, uintptr(unsafe.Pointer(&access)))
+				uintptr(unsafe.Pointer(wide(name))), 0, 0, 0, everything, uintptr(unsafe.Pointer(&access)))
 			if d == 0 {
 				return fmt.Errorf("a new desktop: %w", err)
 			}

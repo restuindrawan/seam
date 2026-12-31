@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"seam/internal/link"
 )
@@ -101,5 +102,12 @@ func Save(c Config) error {
 	if err := os.WriteFile(p+".new", append(b, '\n'), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(p+".new", p)
+	// Windows refuses while another program, such as a virus scanner, reads it.
+	for range 20 {
+		if err = os.Rename(p+".new", p); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
 }
